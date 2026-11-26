@@ -1,7 +1,7 @@
 import api from './client';
 import type {
   ApiResponse, AuthResponse, DeviceResponse, FileResponse,
-  FileVersion, SyncOperationResponse, ConflictResponse, SyncLogResponse, DeltaResponse
+  SyncOperationResponse, DeltaResponse
 } from '../types';
 
 // ── Auth ────────────────────────────────────────────────────────────────────
@@ -17,26 +17,14 @@ export const devicesApi = {
   list: () => api.get<ApiResponse<DeviceResponse[]>>('/devices'),
   register: (deviceName: string, deviceType: string) =>
     api.post<ApiResponse<DeviceResponse>>('/devices', { deviceName, deviceType }),
-  updateStatus: (deviceId: number, status: 'ONLINE' | 'OFFLINE') =>
-    api.put<ApiResponse<DeviceResponse>>(`/devices/${deviceId}/status?status=${status}`),
-  delete: (deviceId: number) => api.delete<ApiResponse<void>>(`/devices/${deviceId}`),
 };
 
 // ── Files ───────────────────────────────────────────────────────────────────
 export const filesApi = {
-  list: (parentId?: number) =>
-    api.get<ApiResponse<FileResponse[]>>('/files', { params: { parentId } }),
+  list: () => api.get<ApiResponse<FileResponse[]>>('/files'),
   get: (id: number) => api.get<ApiResponse<FileResponse>>(`/files/${id}`),
-  createFolder: (name: string, parentFolderId?: number) =>
-    api.post<ApiResponse<FileResponse>>('/files/folder', { name, parentFolderId }),
-  initUpload: (fileName: string, fileSize: number, parentFolderId?: number) =>
-    api.post<ApiResponse<FileResponse>>('/files/upload/init', { fileName, fileSize, parentFolderId }),
-  delete: (id: number) => api.delete<ApiResponse<void>>(`/files/${id}`),
-  rename: (fileId: number, newName: string) =>
-    api.post<ApiResponse<FileResponse>>('/files/rename', { fileId, newName }),
-  getVersions: (id: number) => api.get<ApiResponse<FileVersion[]>>(`/files/${id}/versions`),
-  restoreVersion: (id: number, versionNumber: number, deviceId: number) =>
-    api.post<ApiResponse<FileVersion>>(`/files/${id}/restore/${versionNumber}?deviceId=${deviceId}`),
+  initUpload: (fileName: string, fileSize: number) =>
+    api.post<ApiResponse<FileResponse>>('/files/upload/init', { fileName, fileSize }),
 };
 
 // ── Upload Sessions (Core MVP Flow) ─────────────────────────────────────────
@@ -88,8 +76,6 @@ export const uploadApi = {
 
 // ── Sync ────────────────────────────────────────────────────────────────────
 export const syncApi = {
-  getOperations: (status?: string) =>
-    api.get<ApiResponse<SyncOperationResponse[]>>('/sync/operations', { params: { status } }),
   queueOperation: (
     deviceId: number,
     fileId: number | null,
@@ -107,12 +93,4 @@ export const syncApi = {
       uploadSessionId,
     }),
   getOperation: (id: number) => api.get<ApiResponse<SyncOperationResponse>>(`/sync/operations/${id}`),
-  getLogs: () => api.get<ApiResponse<SyncLogResponse[]>>('/sync/logs'),
-};
-
-// ── Conflicts ───────────────────────────────────────────────────────────────
-export const conflictsApi = {
-  list: () => api.get<ApiResponse<ConflictResponse[]>>('/conflicts'),
-  resolve: (operationId: number, strategy: 'KEEP_SERVER' | 'KEEP_LOCAL' | 'CREATE_CONFLICT_COPY') =>
-    api.post<ApiResponse<string>>(`/conflicts/${operationId}/resolve`, { strategy }),
 };

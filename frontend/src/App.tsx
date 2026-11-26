@@ -1,11 +1,7 @@
 import React, { useState, useEffect, createContext, useContext } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, NavLink } from 'react-router-dom';
 import { useSyncEvents, type SyncEvent } from './hooks/useSyncEvents';
-import Dashboard from './pages/Dashboard';
 import Files from './pages/Files';
-import Devices from './pages/Devices';
-import Versions from './pages/Versions';
-import Conflicts from './pages/Conflicts';
 import Login from './pages/Login';
 import Register from './pages/Register';
 
@@ -37,17 +33,8 @@ function AppShell({ user }: { user: AuthUser }) {
       <div className="app-shell">
         <nav className="sidebar">
           <div className="sidebar-logo">File<span>Sync</span></div>
-          <NavLink className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`} to="/dashboard">
-            📊 Dashboard
-          </NavLink>
           <NavLink className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`} to="/files">
             📁 Files
-          </NavLink>
-          <NavLink className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`} to="/devices">
-            💻 Devices
-          </NavLink>
-          <NavLink className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`} to="/conflicts">
-            ⚡ Conflicts
           </NavLink>
           <div style={{ flex: 1 }} />
           <div style={{ padding: '8px 16px', borderTop: '1px solid var(--border)' }}>
@@ -61,12 +48,8 @@ function AppShell({ user }: { user: AuthUser }) {
         </nav>
         <div className="main-content">
           <Routes>
-            <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/files" element={<Files />} />
-            <Route path="/files/:fileId/versions" element={<Versions />} />
-            <Route path="/devices" element={<Devices />} />
-            <Route path="/conflicts" element={<Conflicts />} />
-            <Route path="*" element={<Navigate to="/dashboard" />} />
+            <Route path="*" element={<Navigate to="/files" />} />
           </Routes>
         </div>
       </div>
@@ -110,8 +93,8 @@ export default function App() {
     <AuthContext.Provider value={{ user, login, logout }}>
       <BrowserRouter>
         <Routes>
-          <Route path="/login" element={user ? <Navigate to="/dashboard" /> : <Login />} />
-          <Route path="/register" element={user ? <Navigate to="/dashboard" /> : <Register />} />
+          <Route path="/login" element={user ? <Navigate to="/files" /> : <Login />} />
+          <Route path="/register" element={user ? <Navigate to="/files" /> : <Register />} />
           <Route path="/*" element={user ? <AppShell user={user} /> : <Navigate to="/login" />} />
         </Routes>
       </BrowserRouter>

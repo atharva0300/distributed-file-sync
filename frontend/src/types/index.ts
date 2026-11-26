@@ -39,19 +39,6 @@ export interface ChunkRecord {
   storagePath: string;
 }
 
-export interface FileVersion {
-  id: string;
-  fileId: number;
-  versionNumber: number;
-  fileHash: string;
-  fileSize: number;
-  chunks: ChunkRecord[];
-  createdByDeviceId: number;
-  createdByDeviceName: string;
-  changeType: string;
-  createdAt: string;
-}
-
 export interface SyncOperationResponse {
   id: number;
   deviceId: number;
@@ -63,26 +50,6 @@ export interface SyncOperationResponse {
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface ConflictResponse {
-  operationId: number;
-  fileId: number;
-  deviceId: number;
-  clientBaseVersion: number | null;
-  message: string;
-  detectedAt: string;
-}
-
-export interface SyncLogResponse {
-  id: string;
-  fileId: number | null;
-  fileName: string | null;
-  operation: string;
-  status: string;
-  timestamp: string;
-  details: string | null;
-  errorMessage: string | null;
 }
 
 export interface ApiResponse<T> {

@@ -1,11 +1,10 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { get, set, del } from 'idb-keyval';
 import { filesApi, uploadApi, syncApi, devicesApi } from '../api';
 import { scanInWorker } from '../lib/scanInWorker';
 import { withRetry } from '../lib/retry';
 import { downloadFile as streamDownload } from '../lib/download';
-import type { FileResponse, DeviceResponse } from '../types';
+import type { FileResponse } from '../types';
 
 // ── Stable UUID generator ─────────────────────────────────────────────────────
 function generateUUID(): string {
@@ -41,63 +40,36 @@ async function waitForOperation(id: number, timeoutMs = 10 * 60_000) {
 }
 
 export default function Files() {
-  const navigate = useNavigate();
   const [files, setFiles] = useState<FileResponse[]>([]);
-  const [devices, setDevices] = useState<DeviceResponse[]>([]);
-  const [parentId, setParentId] = useState<number | undefined>(undefined);
-  const [breadcrumbs, setBreadcrumbs] = useState<{ id: number | undefined; name: string }[]>([
-    { id: undefined, name: 'Root' },
-  ]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState('');
-  const [newFolderName, setNewFolderName] = useState('');
-  const [showNewFolder, setShowNewFolder] = useState(false);
   const [selectedDeviceId, setSelectedDeviceId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadFiles = useCallback(() => {
     setLoading(true);
-    filesApi.list(parentId)
+    filesApi.list()
       .then(r => setFiles(r.data.data))
       .catch(e => setError(e.response?.data?.message || 'Failed to load files'))
       .finally(() => setLoading(false));
-  }, [parentId]);
+  }, []);
 
   useEffect(() => { loadFiles(); }, [loadFiles]);
 
+  // Uploads are attributed to a device; use the first one, registering a "Browser" device if none exists.
   useEffect(() => {
-    devicesApi.list().then(r => {
-      setDevices(r.data.data);
-      if (r.data.data.length > 0 && !selectedDeviceId) {
-        setSelectedDeviceId(r.data.data[0].id);
+    devicesApi.list().then(async r => {
+      const existing = r.data.data;
+      if (existing.length > 0) {
+        setSelectedDeviceId(existing[0].id);
+      } else {
+        const created = await devicesApi.register('Browser', 'OTHER');
+        setSelectedDeviceId(created.data.data.id);
       }
-    });
+    }).catch(() => setError('Could not load device'));
   }, []);
-
-  const navigate_into = (folder: FileResponse) => {
-    setParentId(folder.id);
-    setBreadcrumbs(prev => [...prev, { id: folder.id, name: folder.name }]);
-  };
-
-  const navigate_to = (idx: number) => {
-    const crumb = breadcrumbs[idx];
-    setParentId(crumb.id);
-    setBreadcrumbs(prev => prev.slice(0, idx + 1));
-  };
-
-  const createFolder = async () => {
-    if (!newFolderName.trim()) return;
-    try {
-      await filesApi.createFolder(newFolderName.trim(), parentId);
-      setNewFolderName('');
-      setShowNewFolder(false);
-      loadFiles();
-    } catch (e: any) {
-      setError(e.response?.data?.message || 'Failed to create folder');
-    }
-  };
 
   /**
    * Content-Defined Chunking (CDC) resumable upload flow:
@@ -113,7 +85,7 @@ export default function Files() {
    * 7. Queue a SyncOperation (stable clientOperationId) and poll until the worker finishes it
    */
   const uploadFile = async (file: File) => {
-    if (!selectedDeviceId) { setError('Select a device first'); return; }
+    if (!selectedDeviceId) { setError('Device not ready yet'); return; }
     setUploading(true);
     setUploadProgress(0);
     setError('');
@@ -133,7 +105,7 @@ export default function Files() {
       setUploadProgress(10);
 
       // 3. Determine if this is a new upload or an update to an existing file
-      const existingFile = files.find(f => f.name === file.name && !f.isFolder);
+      const existingFile = files.find(f => f.name === file.name);
       let fileId: number;
       let baseVersion: number | undefined;
 
@@ -141,7 +113,7 @@ export default function Files() {
         fileId = existingFile.id;
         baseVersion = existingFile.currentVersion;
       } else {
-        const initRes = await filesApi.initUpload(file.name, file.size, parentId);
+        const initRes = await filesApi.initUpload(file.name, file.size);
         fileId = initRes.data.data.id;
         baseVersion = undefined; // new file starts at v0
       }
@@ -240,7 +212,7 @@ export default function Files() {
       const op = await waitForOperation(queued.data.data.id);
       if (op.status !== 'COMPLETED') {
         throw new Error(op.status === 'CONFLICT'
-          ? 'Upload conflicts with a newer version; resolve it on the Conflicts page.'
+          ? 'Upload conflicts with a newer version; upload again from the latest version.'
           : op.errorMessage || `Upload ${op.status.toLowerCase()}`);
       }
 
@@ -254,16 +226,6 @@ export default function Files() {
     } finally {
       setUploading(false);
       setUploadProgress(0);
-    }
-  };
-
-  const deleteFile = async (id: number) => {
-    if (!confirm('Delete this file?')) return;
-    try {
-      await filesApi.delete(id);
-      loadFiles();
-    } catch (e: any) {
-      setError(e.response?.data?.message || 'Delete failed');
     }
   };
 
@@ -287,12 +249,6 @@ export default function Files() {
       <div className="page-header">
         <h1 className="page-title">Files</h1>
         <div className="gap-2 align-center">
-          <select className="form-select" style={{ width: 160 }}
-            value={selectedDeviceId ?? ''} onChange={e => setSelectedDeviceId(Number(e.target.value))}>
-            <option value="">Select device</option>
-            {devices.map(d => <option key={d.id} value={d.id}>{d.deviceName}</option>)}
-          </select>
-          <button className="btn btn-outline btn-sm" onClick={() => setShowNewFolder(!showNewFolder)}>📁 New Folder</button>
           <button className="btn btn-primary btn-sm" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
             {uploading ? `Uploading ${uploadProgress}%` : '⬆ Upload File'}
           </button>
@@ -311,36 +267,13 @@ export default function Files() {
           </div>
         )}
 
-        {/* New folder form */}
-        {showNewFolder && (
-          <div className="card mb-3" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input className="form-input flex-1" placeholder="Folder name" value={newFolderName}
-              onChange={e => setNewFolderName(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && createFolder()} />
-            <button className="btn btn-primary btn-sm" onClick={createFolder}>Create</button>
-            <button className="btn btn-outline btn-sm" onClick={() => setShowNewFolder(false)}>Cancel</button>
-          </div>
-        )}
-
-        {/* Breadcrumbs */}
-        <div className="gap-2 align-center mb-3" style={{ flexWrap: 'wrap' }}>
-          {breadcrumbs.map((crumb, i) => (
-            <span key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              {i < breadcrumbs.length - 1
-                ? <button className="btn btn-outline btn-xs" onClick={() => navigate_to(i)}>{crumb.name}</button>
-                : <span style={{ fontWeight: 600 }}>{crumb.name}</span>}
-              {i < breadcrumbs.length - 1 && <span className="text-muted">/</span>}
-            </span>
-          ))}
-        </div>
-
         {/* File table */}
         <div className="card" style={{ padding: 0 }}>
           {loading ? (
             <div style={{ padding: 24 }} className="text-muted">Loading files…</div>
           ) : files.length === 0 ? (
             <div style={{ padding: 24 }} className="text-muted">
-              This folder is empty. Upload a file or create a folder.
+              No files yet. Upload a file to get started.
             </div>
           ) : (
             <div className="table-wrapper">
@@ -356,14 +289,12 @@ export default function Files() {
                   </tr>
                 </thead>
                 <tbody>
-                  {files.sort((a, b) => (b.isFolder ? 1 : 0) - (a.isFolder ? 1 : 0)).map(f => (
+                  {files.map(f => (
                     <tr key={f.id}>
                       <td>
                         <div className="gap-2 align-center">
-                          <span className="file-icon">{f.isFolder ? '📁' : '📄'}</span>
-                          {f.isFolder
-                            ? <button className="btn btn-outline btn-xs" onClick={() => navigate_into(f)}>{f.name}</button>
-                            : <span>{f.name}</span>}
+                          <span className="file-icon">📄</span>
+                          <span>{f.name}</span>
                         </div>
                       </td>
                       <td className="text-muted">{formatSize(f.fileSize)}</td>
@@ -372,15 +303,7 @@ export default function Files() {
                       <td className="mono">{new Date(f.updatedAt).toLocaleDateString()}</td>
                       <td>
                         <div className="gap-2">
-                          {!f.isFolder && (
-                            <>
-                              <button className="btn btn-outline btn-xs" onClick={() => downloadFile(f)}>⬇</button>
-                              <button className="btn btn-outline btn-xs" onClick={() => navigate(`/files/${f.id}/versions`)}>
-                                History
-                              </button>
-                            </>
-                          )}
-                          <button className="btn btn-danger btn-xs" onClick={() => deleteFile(f.id)}>✕</button>
+                          <button className="btn btn-outline btn-xs" onClick={() => downloadFile(f)}>⬇ Download</button>
                         </div>
                       </td>
                     </tr>
