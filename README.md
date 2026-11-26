@@ -8,7 +8,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.5-blue.svg)](https://www.typescriptlang.org/)
 
 A Dropbox-like file synchronization system, split into two services: `file-sync-service`
-owns metadata, versions, delta sync and conflict detection; `storage-service` owns
+owns metadata, delta sync, the sync job queue and conflict detection; `storage-service` owns
 content-addressable chunk storage. Files are split into variable-size chunks using
 content-defined chunking (a rolling hash, not fixed byte offsets), identified by their
 SHA-256 hash, which is what makes chunk-level deduplication and delta sync work.
@@ -56,7 +56,7 @@ SHA-256 hash, which is what makes chunk-level deduplication and delta sync work.
 
 | Service | Port | Owns |
 | :--- | :--- | :--- |
-| `file-sync-service` | 8080 | Auth, folder tree, file metadata, versions, delta sync, conflict detection, SSE push, PostgreSQL |
+| `file-sync-service` | 8080 | Auth, file metadata, delta sync, job queue, conflict detection, SSE push, PostgreSQL |
 | `storage-service` | 8081 | Chunk SHA-256 verification, content-addressable storage, S3 or local-disk persistence |
 
 ## 2. Why Two Services
@@ -93,11 +93,14 @@ a forced boundary at a max size, so no chunk grows unbounded). Inserting a byte 
 the one chunk it lands in — every chunk before and after it still hashes identically, so delta
 sync still finds and skips them.
 
-- **Server-side** (`ContentDefinedChunkingStrategy`, Java) is the source of truth: it decides
-  chunk boundaries when the queued upload is finalised and cross-checks the client's manifest.
-- **Client-side** (`frontend/src/lib/cdc.ts`, TypeScript) runs the identical algorithm (same
-  polynomial, same window size; it uses 32-bit integer math, which yields identical boundaries because the mask only reads the low bits) in a Web Worker, streaming the file so memory stays flat, so the browser can
-  compute the same boundaries and hashes the server will expect, without a round trip per chunk.
+- **Client-side** (`frontend/src/lib/cdc.ts`, TypeScript) computes the chunk boundaries and
+  hashes in a Web Worker, streaming the file so memory stays flat. It uses the same polynomial
+  and window size as the Java reference implementation (`ContentDefinedChunkingStrategy`);
+  32-bit integer math gives identical boundaries because the mask only reads the low bits.
+  Shared golden vectors (`testdata/cdc-golden.json`) check that both implementations agree.
+- **Server-side** the service validates what the client sends: each chunk's SHA-256, chunk
+  size bounds, contiguous indices, chunk count and total size. It does not recompute the
+  boundaries.
 - Delta identity is by **chunk hash**, not chunk index: the client sends its full chunk-hash
   manifest to `POST /upload/delta`, and the server returns the hashes it doesn't already have.
   An index is just an ordering field.
@@ -163,8 +166,8 @@ Optimistic concurrency via a version number, not locking:
 1. The client sends `baseVersion` (the version it last synced) when starting an upload.
 2. If `baseVersion != file.currentVersion`, the write is rejected as a conflict rather than
    silently overwritten.
-3. Resolution is explicit: `KEEP_SERVER`, `KEEP_LOCAL`, or `CREATE_CONFLICT_COPY` (branches into
-   a separate file so neither version is lost).
+3. The sync worker marks the operation `CONFLICT` and records a conflict row (`GET /api/conflicts`
+   lists open conflicts). The client then uploads again from the latest version.
 
 ## 7. Push Notifications (SSE)
 
@@ -172,11 +175,7 @@ The server needs to tell connected clients "a file changed, go re-fetch it" — 
 notification. The client never sends anything back over this channel. That is a Server-Sent
 Events use case, not a WebSocket one: SSE is plain HTTP, reconnects automatically, and needs no
 separate protocol (STOMP) or fallback transport (SockJS) to get there. `GET /api/sync/events`
-is a long-lived SSE stream per connected user (the browser reads it with `fetch` and an `Authorization` header, so the JWT never appears in a URL); `file-sync-service` still publishes events to a
-Redis pub/sub channel first; the SSE layer just subscribes to Redis and fans out to that user's
-connected emitters. Redis stays as the cross-instance backplane — whichever instance handled
-the write that produced the event, every instance holding that user's SSE connection still
-receives it.
+is a long-lived SSE stream per connected user (the browser reads it with `fetch` and an `Authorization` header, so the JWT never appears in a URL); events are pushed in-process to the SSE connections held by the instance (single-instance deployment).
 
 ## 8. Database Model
 
@@ -222,18 +221,18 @@ EC2 (both services + Nginx on one `t3.micro`), RDS (Postgres, Single-AZ `db.t3.m
 ./run.sh
 ```
 
-Starts PostgreSQL + Redis (Docker), `storage-service` (:8081), `file-sync-service` (:8080),
+Starts PostgreSQL (Docker), `storage-service` (:8081), `file-sync-service` (:8080),
 and the React frontend (:5173).
 
 Manual startup:
 ```bash
-docker compose up -d postgres redis
+docker compose up -d postgres
 ./mvnw -pl storage-service spring-boot:run      # Terminal 2
 ./mvnw -pl file-sync-service spring-boot:run    # Terminal 3
 cd frontend && npm install && npm run dev       # Terminal 4
 ```
 
-- Web dashboard: `http://localhost:5173`
+- Web UI: `http://localhost:5173`
 - API & Swagger (only with `SWAGGER_ENABLED=true`): `http://localhost:8080/swagger-ui.html`
 - Health probes: `http://localhost:8080/actuator/health/readiness` (metrics at `/actuator/metrics` need a JWT)
 - Storage service health: `http://localhost:8081/internal/health`
@@ -249,13 +248,13 @@ and a check that all service sources are tracked by Git.
 ```text
 distributed-file-sync/
 ├── pom.xml                          # Root multi-module Maven parent POM
-├── file-sync-service/               # Auth, metadata, versions, sync, conflicts, SSE (:8080)
+├── file-sync-service/               # Auth, metadata, sync queue, conflicts, SSE (:8080)
 │   └── src/main/java/com/filesync/
 ├── storage-service/                  # Content-addressable chunk storage, S3/local disk (:8081)
 │   └── src/main/java/com/filesync/storage/
-├── frontend/                        # React 18 + Vite dashboard (:5173)
+├── frontend/                        # React 18 + Vite client (:5173)
 ├── aws/                              # CloudFormation template + EC2/deploy scripts
 ├── nginx/                            # Reverse proxy config for the EC2 deployment
 ├── run.sh                            # Local multi-service launcher
-└── docker-compose.yml                # Local Postgres + Redis + both services
+└── docker-compose.yml                # Local Postgres + both services
 ```
