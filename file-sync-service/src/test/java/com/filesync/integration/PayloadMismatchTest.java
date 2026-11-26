@@ -25,6 +25,7 @@ public class PayloadMismatchTest {
     @Autowired private DeviceRepository deviceRepository;
     @Autowired private FileRepository fileRepository;
     @Autowired private SyncService syncService;
+    @Autowired private com.filesync.upload.service.UploadService uploadService;
 
     @Test
     public void testIdempotentQueueWithSamePayload() {
@@ -37,8 +38,10 @@ public class PayloadMismatchTest {
         FileEntry file = new FileEntry(user, null, "test.txt", false);
         file = fileRepository.save(file);
 
+        Long sessionId = uploadService.initUpload(user.getId(), file.getId(), device.getId(), 0, 1024L,
+                com.filesync.common.util.HashUtil.sha256Hex(new byte[1024])).sessionId();
         QueueSyncOperationRequest req1 = new QueueSyncOperationRequest(
-                device.getId(), file.getId(), "RENAME", null, "{\"newName\":\"test2.txt\"}", "client-op-123", null
+                device.getId(), file.getId(), "UPLOAD", 0, "payload-a", "client-op-123", sessionId
         );
 
         // First queue succeeds
@@ -60,15 +63,17 @@ public class PayloadMismatchTest {
         FileEntry file = new FileEntry(user, null, "test.txt", false);
         file = fileRepository.save(file);
 
+        Long sessionId = uploadService.initUpload(user.getId(), file.getId(), device.getId(), 0, 1024L,
+                com.filesync.common.util.HashUtil.sha256Hex(new byte[1024])).sessionId();
         QueueSyncOperationRequest req1 = new QueueSyncOperationRequest(
-                device.getId(), file.getId(), "RENAME", null, "{\"newName\":\"test2.txt\"}", "client-op-999", null
+                device.getId(), file.getId(), "UPLOAD", 0, "payload-a", "client-op-999", sessionId
         );
 
         syncService.queueOperation(user.getId(), req1);
 
         // Second queue with DIFFERENT payload for same clientOperationId
         QueueSyncOperationRequest req2 = new QueueSyncOperationRequest(
-                device.getId(), file.getId(), "RENAME", null, "{\"newName\":\"test3.txt\"}", "client-op-999", null
+                device.getId(), file.getId(), "UPLOAD", 0, "payload-b", "client-op-999", sessionId
         );
 
         // Should throw ConflictException (mapped to 409)

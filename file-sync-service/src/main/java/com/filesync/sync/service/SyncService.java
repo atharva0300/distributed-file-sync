@@ -54,7 +54,7 @@ public class SyncService {
         String opType = request.operation().toUpperCase();
 
         // ── Structural validation ──────────────────────────────────────────────
-        if (!List.of("UPLOAD", "DELETE", "RENAME", "MOVE").contains(opType)) {
+        if (!"UPLOAD".equals(opType)) {
             throw new IllegalArgumentException("Unsupported operation type: " + opType);
         }
         if (request.fileId() == null) {
@@ -62,12 +62,6 @@ public class SyncService {
         }
         if (opType.equals("UPLOAD") && request.uploadSessionId() == null) {
             throw new IllegalArgumentException("uploadSessionId is required for UPLOAD operation");
-        }
-        if (opType.equals("RENAME")) {
-            validateRenamePayload(request.payload());
-        }
-        if (opType.equals("MOVE")) {
-            validateMovePayload(request.payload());
         }
 
         // ── Pre-enqueue idempotency check (fast path before DB write) ──────────
@@ -193,37 +187,6 @@ public class SyncService {
             throw new ConflictException(
                 "Upload session is in terminal state: " + session.getStatus()
                         + ". Create a new session.");
-        }
-    }
-
-    private void validateRenamePayload(String payload) {
-        if (payload == null || payload.isBlank()) {
-            throw new IllegalArgumentException("RENAME requires a non-blank JSON payload with 'newName'");
-        }
-        try {
-            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-            com.fasterxml.jackson.databind.JsonNode node = mapper.readTree(payload);
-            if (!node.has("newName") || node.get("newName").isNull() || node.get("newName").asText().isBlank()) {
-                throw new IllegalArgumentException("RENAME payload must contain a non-blank 'newName' field");
-            }
-            FileService.validateName(node.get("newName").asText().trim());
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-            throw new IllegalArgumentException("RENAME payload is not valid JSON: " + e.getMessage());
-        }
-    }
-
-    private void validateMovePayload(String payload) {
-        if (payload == null || payload.isBlank()) {
-            throw new IllegalArgumentException("MOVE requires a non-blank JSON payload with 'targetFolderId'");
-        }
-        try {
-            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-            com.fasterxml.jackson.databind.JsonNode node = mapper.readTree(payload);
-            if (!node.has("targetFolderId")) {
-                throw new IllegalArgumentException("MOVE payload must contain 'targetFolderId' field (may be null for root)");
-            }
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-            throw new IllegalArgumentException("MOVE payload is not valid JSON: " + e.getMessage());
         }
     }
 }

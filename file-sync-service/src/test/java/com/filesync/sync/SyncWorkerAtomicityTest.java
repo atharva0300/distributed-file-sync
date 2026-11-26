@@ -12,7 +12,6 @@ import com.filesync.device.entity.DeviceType;
 import com.filesync.device.service.DeviceService;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.repository.FileRepository;
-import com.filesync.file.service.FileService;
 import com.filesync.sync.entity.SyncOperation;
 import com.filesync.sync.repository.SyncOperationRepository;
 import com.filesync.sync.service.SyncWorker;
@@ -32,11 +31,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 
 /**
- * Tests for SyncWorker atomicity:
+ * Tests for SyncWorker operation handling:
  *
- * 1. RENAME with version mismatch → CONFLICT (not applied)
- * 2. DELETE with baseVersion mismatch → CONFLICT (not applied)
- * 3. Malformed RENAME payload → FAILED
+ * An operation type other than UPLOAD → FAILED (not applied)
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -45,7 +42,6 @@ class SyncWorkerAtomicityTest {
     @Autowired private AuthService authService;
     @Autowired private DeviceService deviceService;
     @Autowired private UploadService uploadService;
-    @Autowired private FileService fileService;
     @Autowired private SyncWorker syncWorker;
     @Autowired private FileRepository fileRepository;
     @Autowired private SyncOperationRepository operationRepository;
@@ -91,77 +87,19 @@ class SyncWorkerAtomicityTest {
     }
 
     /**
-     * A RENAME queued with baseVersion=0 (stale) while the server is at v1
-     * must be marked CONFLICT, and the file name must NOT change.
+     * UPLOAD is the only supported operation type: any other type is rejected and marked FAILED
+     * without touching the file.
      */
     @Test
-    void rename_staleBaseVersion_markedConflict_fileNameUnchanged() {
+    void unsupportedOperationType_markedFailed_fileUnchanged() {
         String originalName = fileRepository.findById(fileId).orElseThrow().getName();
 
-        // Queue a RENAME at baseVersion=0 (stale — server is at v1)
         SyncOperation op = new SyncOperation();
         op.setUser(fileRepository.findById(fileId).orElseThrow().getUser());
         op.setFile(fileRepository.findById(fileId).orElseThrow());
         op.setDevice(deviceService.getDeviceAndVerifyOwnership(deviceId, userId));
         op.setOperationType("RENAME");
-        op.setBaseVersion(0); // stale
-        op.setStatus("PENDING");
-        op.setPayload("{\"newName\":\"renamed-file.txt\"}");
-        op.setAvailableAt(java.time.LocalDateTime.now());
-        op.setCreatedAt(java.time.LocalDateTime.now());
-        op.setUpdatedAt(java.time.LocalDateTime.now());
-        operationRepository.save(op);
-
-        syncWorker.processPendingOperations();
-
-        SyncOperation result = operationRepository.findById(op.getId()).orElseThrow();
-        assertThat(result.getStatus())
-                .as("RENAME with stale baseVersion should be CONFLICT")
-                .isEqualTo("CONFLICT");
-
-        // File name must not have changed
-        FileEntry afterRename = fileRepository.findById(fileId).orElseThrow();
-        assertThat(afterRename.getName()).isEqualTo(originalName);
-    }
-
-    /**
-     * A RENAME with malformed JSON payload must be marked FAILED (not CONFLICT or PENDING).
-     */
-    @Test
-    void rename_malformedPayload_markedFailed() {
-        SyncOperation op = new SyncOperation();
-        op.setUser(fileRepository.findById(fileId).orElseThrow().getUser());
-        op.setFile(fileRepository.findById(fileId).orElseThrow());
-        op.setDevice(deviceService.getDeviceAndVerifyOwnership(deviceId, userId));
-        op.setOperationType("RENAME");
-        op.setBaseVersion(1); // correct version
-        op.setStatus("PENDING");
-        op.setPayload("{not-valid-json"); // malformed
-        op.setAvailableAt(java.time.LocalDateTime.now());
-        op.setCreatedAt(java.time.LocalDateTime.now());
-        op.setUpdatedAt(java.time.LocalDateTime.now());
-        operationRepository.save(op);
-
-        syncWorker.processPendingOperations();
-
-        SyncOperation result = operationRepository.findById(op.getId()).orElseThrow();
-        assertThat(result.getStatus())
-                .as("Malformed payload should result in FAILED status after max retries exceeded or immediate fail")
-                .isIn("FAILED", "PENDING"); // PENDING is acceptable if retry limit not yet hit
-    }
-
-    /**
-     * A DELETE with stale baseVersion (server at v1, request at v0)
-     * must be marked CONFLICT and the file must NOT be deleted.
-     */
-    @Test
-    void delete_staleBaseVersion_markedConflict_fileNotDeleted() {
-        SyncOperation op = new SyncOperation();
-        op.setUser(fileRepository.findById(fileId).orElseThrow().getUser());
-        op.setFile(fileRepository.findById(fileId).orElseThrow());
-        op.setDevice(deviceService.getDeviceAndVerifyOwnership(deviceId, userId));
-        op.setOperationType("DELETE");
-        op.setBaseVersion(0); // stale — server is at v1
+        op.setBaseVersion(1);
         op.setStatus("PENDING");
         op.setAvailableAt(java.time.LocalDateTime.now());
         op.setCreatedAt(java.time.LocalDateTime.now());
@@ -171,12 +109,7 @@ class SyncWorkerAtomicityTest {
         syncWorker.processPendingOperations();
 
         SyncOperation result = operationRepository.findById(op.getId()).orElseThrow();
-        assertThat(result.getStatus())
-                .as("DELETE with stale baseVersion should be CONFLICT")
-                .isEqualTo("CONFLICT");
-
-        // File must still exist and not be marked deleted
-        FileEntry fileAfter = fileRepository.findById(fileId).orElseThrow();
-        assertThat(fileAfter.isDeleted()).isFalse();
+        assertThat(result.getStatus()).isEqualTo("FAILED");
+        assertThat(fileRepository.findById(fileId).orElseThrow().getName()).isEqualTo(originalName);
     }
 }

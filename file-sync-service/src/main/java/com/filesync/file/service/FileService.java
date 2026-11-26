@@ -28,27 +28,6 @@ public class FileService {
     private final com.filesync.upload.repository.UploadSessionRepository sessionRepository;
 
     // ──────────────────────────────────────────────────────────────────────────
-    // Folder creation
-    // ──────────────────────────────────────────────────────────────────────────
-
-    @Transactional
-    public FileResponse createFolder(Long userId, CreateFolderRequest request) {
-        validateName(request.name());
-        User user = getUser(userId);
-        FileEntry parent = resolveParent(userId, request.parentFolderId());
-
-        FileEntry folder = new FileEntry(user, parent, request.name(), true);
-        try {
-            fileRepository.saveAndFlush(folder);
-        } catch (DataIntegrityViolationException e) {
-            throw new ConflictException("A file or folder named '" + request.name() + "' already exists here.");
-        }
-
-        log.info("FOLDER_CREATED: userId={}, folderId={}, name={}", userId, folder.getId(), request.name());
-        return FileResponse.from(folder);
-    }
-
-    // ──────────────────────────────────────────────────────────────────────────
     // File initialization (for new file upload)
     // ──────────────────────────────────────────────────────────────────────────
 
@@ -109,155 +88,6 @@ public class FileService {
     @Transactional(readOnly = true)
     public FileResponse getFile(Long userId, Long fileId) {
         return FileResponse.from(getFileAndVerifyOwnership(userId, fileId));
-    }
-
-    // ──────────────────────────────────────────────────────────────────────────
-    // Delete
-    // ──────────────────────────────────────────────────────────────────────────
-
-    @Transactional
-    public void deleteFile(Long userId, Long fileId) {
-        FileEntry file = getFileAndVerifyOwnership(userId, fileId);
-        markDeletedRecursive(file);
-        log.info("FILE_DELETED: userId={}, fileId={}", userId, fileId);
-    }
-
-    /**
-     * Atomic delete with OCC baseVersion check.
-     * Used by SyncWorker to prevent TOCTOU races.
-     *
-     * Concurrency invariant:
-     *   Lock FileEntry FOR UPDATE → verify baseVersion → soft-delete
-     *   All in one transaction. No gap between check and mutation.
-     */
-    @Transactional
-    public void deleteFileAtomically(Long userId, Long fileId, Integer expectedBaseVersion, Runnable leaseVerifier) {
-        if (leaseVerifier != null) leaseVerifier.run();
-        FileEntry file = fileRepository.findByIdAndUserIdForUpdate(fileId, userId)
-                .orElseThrow(() -> new NotFoundException("File not found: " + fileId));
-
-        if (expectedBaseVersion != null && file.getCurrentVersion() != expectedBaseVersion) {
-            throw new SyncConflictException(fileId, expectedBaseVersion, file.getCurrentVersion());
-        }
-
-        markDeletedRecursive(file);
-        log.info("FILE_DELETED_ATOMIC: userId={}, fileId={}, baseVersion={}", userId, fileId, expectedBaseVersion);
-    }
-
-    private void markDeletedRecursive(FileEntry file) {
-        file.setDeleted(true);
-        fileRepository.save(file);
-        if (file.isFolder()) {
-            List<FileEntry> children = fileRepository
-                    .findByUserIdAndParentFolderIdAndDeletedFalse(file.getUser().getId(), file.getId());
-            for (FileEntry child : children) {
-                markDeletedRecursive(child);
-            }
-        }
-    }
-
-    // ──────────────────────────────────────────────────────────────────────────
-    // Rename
-    // ──────────────────────────────────────────────────────────────────────────
-
-    @Transactional
-    public FileResponse renameFile(Long userId, RenameRequest request) {
-        validateName(request.newName());
-        FileEntry file = getFileAndVerifyOwnership(userId, request.fileId());
-        Long parentId = file.getParentFolder() != null ? file.getParentFolder().getId() : null;
-
-        file.setName(request.newName());
-        try {
-            fileRepository.saveAndFlush(file);
-        } catch (DataIntegrityViolationException e) {
-            throw new ConflictException("A file or folder named '" + request.newName() + "' already exists here.");
-        }
-
-        log.info("FILE_RENAMED: userId={}, fileId={}, newName={}", userId, file.getId(), request.newName());
-        return FileResponse.from(file);
-    }
-
-    /**
-     * Atomic rename with OCC baseVersion check.
-     * Used by SyncWorker.
-     *
-     * Concurrency invariant:
-     *   Lock FileEntry FOR UPDATE → verify baseVersion → rename
-     *   All in one transaction.
-     */
-    @Transactional
-    public FileResponse renameFileAtomically(Long userId, Long fileId, Integer expectedBaseVersion, String newName, Runnable leaseVerifier) {
-        if (leaseVerifier != null) leaseVerifier.run();
-        validateName(newName);
-        FileEntry file = fileRepository.findByIdAndUserIdForUpdate(fileId, userId)
-                .orElseThrow(() -> new NotFoundException("File not found: " + fileId));
-
-        if (expectedBaseVersion != null && file.getCurrentVersion() != expectedBaseVersion) {
-            throw new SyncConflictException(fileId, expectedBaseVersion, file.getCurrentVersion());
-        }
-
-        file.setName(newName);
-        try {
-            fileRepository.saveAndFlush(file);
-        } catch (DataIntegrityViolationException e) {
-            throw new ConflictException("A file or folder named '" + newName + "' already exists here.");
-        }
-
-        log.info("FILE_RENAMED_ATOMIC: userId={}, fileId={}, newName={}, baseVersion={}", userId, fileId, newName, expectedBaseVersion);
-        return FileResponse.from(file);
-    }
-
-    // ──────────────────────────────────────────────────────────────────────────
-    // Move
-    // ──────────────────────────────────────────────────────────────────────────
-
-    @Transactional
-    public FileResponse moveFile(Long userId, MoveRequest request) {
-        FileEntry file = getFileAndVerifyOwnership(userId, request.fileId());
-        FileEntry target = resolveParent(userId, request.targetFolderId());
-        validateNoCycle(file, target);
-
-        file.setParentFolder(target);
-        try {
-            fileRepository.saveAndFlush(file);
-        } catch (DataIntegrityViolationException e) {
-            throw new ConflictException("A file or folder named '" + file.getName() + "' already exists in the target folder.");
-        }
-
-        log.info("FILE_MOVED: userId={}, fileId={}, targetFolderId={}", userId, file.getId(), request.targetFolderId());
-        return FileResponse.from(file);
-    }
-
-    /**
-     * Atomic move with OCC baseVersion check.
-     * Used by SyncWorker.
-     *
-     * Concurrency invariant:
-     *   Lock FileEntry FOR UPDATE → verify baseVersion → move
-     *   All in one transaction.
-     */
-    @Transactional
-    public FileResponse moveFileAtomically(Long userId, Long fileId, Integer expectedBaseVersion, Long targetFolderId, Runnable leaseVerifier) {
-        if (leaseVerifier != null) leaseVerifier.run();
-        FileEntry file = fileRepository.findByIdAndUserIdForUpdate(fileId, userId)
-                .orElseThrow(() -> new NotFoundException("File not found: " + fileId));
-
-        if (expectedBaseVersion != null && file.getCurrentVersion() != expectedBaseVersion) {
-            throw new SyncConflictException(fileId, expectedBaseVersion, file.getCurrentVersion());
-        }
-
-        FileEntry target = resolveParent(userId, targetFolderId);
-        validateNoCycle(file, target);
-
-        file.setParentFolder(target);
-        try {
-            fileRepository.saveAndFlush(file);
-        } catch (DataIntegrityViolationException e) {
-            throw new ConflictException("A file or folder named '" + file.getName() + "' already exists in the target folder.");
-        }
-
-        log.info("FILE_MOVED_ATOMIC: userId={}, fileId={}, targetFolderId={}, baseVersion={}", userId, fileId, targetFolderId, expectedBaseVersion);
-        return FileResponse.from(file);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -331,16 +161,6 @@ public class FileService {
             throw new IllegalArgumentException("Target ID " + parentFolderId + " is not a folder");
         }
         return parent;
-    }
-
-    private void validateNoCycle(FileEntry file, FileEntry target) {
-        FileEntry current = target;
-        while (current != null) {
-            if (current.getId().equals(file.getId())) {
-                throw new IllegalArgumentException("Cannot move a folder into itself or its descendant");
-            }
-            current = current.getParentFolder();
-        }
     }
 
     /**

@@ -1,14 +1,11 @@
 package com.filesync.file.controller;
 
 import com.filesync.common.response.ApiResponse;
-import com.filesync.device.service.DeviceService;
 import com.filesync.file.dto.*;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.service.FileService;
 import com.filesync.security.UserPrincipal;
 import com.filesync.client.StorageServiceClient;
-import com.filesync.version.entity.FileVersion;
-import com.filesync.version.service.VersionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -32,23 +29,12 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/files")
 @RequiredArgsConstructor
-@Tag(name = "Files", description = "File and folder management")
+@Tag(name = "Files", description = "File metadata and download")
 @SecurityRequirement(name = "bearerAuth")
 public class FileController {
 
     private final FileService fileService;
-    private final VersionService versionService;
     private final StorageServiceClient storageClient;
-    private final DeviceService deviceService;
-
-    @PostMapping("/folder")
-    @Operation(summary = "Create a folder")
-    public ResponseEntity<ApiResponse<FileResponse>> createFolder(
-            @AuthenticationPrincipal UserPrincipal principal,
-            @Valid @RequestBody CreateFolderRequest request) {
-        FileResponse response = fileService.createFolder(principal.getId(), request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(response));
-    }
 
     @PostMapping("/upload/init")
     @Operation(summary = "Initialize a chunked file upload — returns fileId for subsequent chunk uploads")
@@ -74,33 +60,6 @@ public class FileController {
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable Long id) {
         FileResponse response = fileService.getFile(principal.getId(), id);
-        return ResponseEntity.ok(ApiResponse.success(response));
-    }
-
-    @DeleteMapping("/{id}")
-    @Operation(summary = "Soft-delete a file or folder")
-    public ResponseEntity<ApiResponse<Void>> deleteFile(
-            @AuthenticationPrincipal UserPrincipal principal,
-            @PathVariable Long id) {
-        fileService.deleteFile(principal.getId(), id);
-        return ResponseEntity.ok(ApiResponse.success("File deleted", null));
-    }
-
-    @PostMapping("/rename")
-    @Operation(summary = "Rename a file or folder")
-    public ResponseEntity<ApiResponse<FileResponse>> renameFile(
-            @AuthenticationPrincipal UserPrincipal principal,
-            @Valid @RequestBody RenameRequest request) {
-        FileResponse response = fileService.renameFile(principal.getId(), request);
-        return ResponseEntity.ok(ApiResponse.success(response));
-    }
-
-    @PostMapping("/move")
-    @Operation(summary = "Move a file or folder")
-    public ResponseEntity<ApiResponse<FileResponse>> moveFile(
-            @AuthenticationPrincipal UserPrincipal principal,
-            @Valid @RequestBody MoveRequest request) {
-        FileResponse response = fileService.moveFile(principal.getId(), request);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
@@ -156,36 +115,5 @@ public class FileController {
                         manifest.fileSize() != null ? String.valueOf(manifest.fileSize()) : "")
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(responseBody);
-    }
-
-    @GetMapping("/{id}/versions")
-    @Operation(summary = "Get version history for a file")
-    public ResponseEntity<ApiResponse<List<FileVersionResponse>>> getVersions(
-            @AuthenticationPrincipal UserPrincipal principal,
-            @PathVariable Long id) {
-        // Verify ownership
-        fileService.getFileAndVerifyOwnership(principal.getId(), id);
-        List<FileVersionResponse> versions = versionService.listVersions(id).stream()
-                .map(FileVersionResponse::from).toList();
-        return ResponseEntity.ok(ApiResponse.success(versions));
-    }
-
-    @PostMapping("/{id}/restore/{versionNumber}")
-    @Operation(summary = "Restore a file to a previous version — creates a new forward version")
-    public ResponseEntity<ApiResponse<FileVersionResponse>> restoreVersion(
-            @AuthenticationPrincipal UserPrincipal principal,
-            @PathVariable Long id,
-            @PathVariable int versionNumber,
-            @RequestParam Long deviceId) {
-
-        deviceService.getDeviceAndVerifyOwnership(deviceId, principal.getId());
-
-        var device = deviceService.listDevices(principal.getId())
-                .stream().filter(d -> d.id().equals(deviceId)).findFirst().orElseThrow();
-
-        FileVersion version = versionService.restoreVersion(
-                id, versionNumber, principal.getId(), deviceId, device.deviceName());
-
-        return ResponseEntity.ok(ApiResponse.success(FileVersionResponse.from(version)));
     }
 }

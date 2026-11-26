@@ -8,7 +8,6 @@ import com.filesync.device.dto.CreateDeviceRequest;
 import com.filesync.device.entity.DeviceStatus;
 import com.filesync.device.entity.DeviceType;
 import com.filesync.device.service.DeviceService;
-import com.filesync.file.dto.CreateFolderRequest;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.repository.FileRepository;
 import com.filesync.file.service.FileService;

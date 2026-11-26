@@ -6,12 +6,9 @@ import com.filesync.conflict.repository.ConflictRepository;
 import com.filesync.common.exception.SyncConflictException;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.repository.FileRepository;
-import com.filesync.file.service.FileService;
 import com.filesync.sync.entity.SyncOperation;
 import com.filesync.sync.repository.SyncOperationRepository;
 import com.filesync.upload.service.UploadService;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -57,9 +54,7 @@ public class SyncWorker {
     private final FileRepository fileRepository;
     private final ConflictRepository conflictRepository;
     private final TransactionTemplate transactionTemplate;
-    private final FileService fileService;
     private final UploadService uploadService;
-    private final ObjectMapper objectMapper;
     private final ThreadPoolTaskExecutor workerExecutor;
     private final ThreadPoolTaskScheduler heartbeatScheduler;
 
@@ -83,9 +78,7 @@ public class SyncWorker {
                       FileRepository fileRepository,
                       ConflictRepository conflictRepository,
                       TransactionTemplate transactionTemplate,
-                      FileService fileService,
                       UploadService uploadService,
-                      ObjectMapper objectMapper,
                       @Qualifier("syncWorkerExecutor") ThreadPoolTaskExecutor workerExecutor,
                       @Qualifier("syncHeartbeatScheduler") ThreadPoolTaskScheduler heartbeatScheduler,
                       MeterRegistry meterRegistry) {
@@ -94,9 +87,7 @@ public class SyncWorker {
         this.fileRepository = fileRepository;
         this.conflictRepository = conflictRepository;
         this.transactionTemplate = transactionTemplate;
-        this.fileService = fileService;
         this.uploadService = uploadService;
-        this.objectMapper = objectMapper;
         this.workerExecutor = workerExecutor;
         this.heartbeatScheduler = heartbeatScheduler;
         this.slots = new Semaphore(workerExecutor.getMaxPoolSize());
@@ -203,13 +194,10 @@ public class SyncWorker {
                         .orElseThrow(() -> new IllegalStateException("Lease lost or expired — cannot process operation " + op.getId()));
             };
 
-            switch (op.getOperationType().toUpperCase()) {
-                case "DELETE" -> executeDelete(op, leaseVerifier);
-                case "RENAME" -> executeRename(op, leaseVerifier);
-                case "MOVE" -> executeMove(op, leaseVerifier);
-                case "UPLOAD" -> executeUpload(op, leaseVerifier);
-                default -> throw new IllegalArgumentException("UNSUPPORTED operation: " + op.getOperationType());
+            if (!"UPLOAD".equalsIgnoreCase(op.getOperationType())) {
+                throw new IllegalArgumentException("UNSUPPORTED operation: " + op.getOperationType());
             }
+            executeUpload(op, leaseVerifier);
 
             // Phase C: Conditional completion (fenced)
             transactionTemplate.executeWithoutResult(status -> {
@@ -239,80 +227,8 @@ public class SyncWorker {
     }
 
     // ──────────────────────────────────────────────────────────────────────────
-    // Operation executors — all use atomic OCC methods (no TOCTOU)
+    // Operation executor (UPLOAD is the only operation type)
     // ──────────────────────────────────────────────────────────────────────────
-
-    /**
-     * DELETE: Atomically verify baseVersion + soft-delete in ONE transaction.
-     * INVARIANT 4: FileEntry version update only commits when current version == expected.
-     */
-    private void executeDelete(SyncOperation op, Runnable leaseVerifier) {
-        if (op.getFile() == null) {
-            throw new IllegalArgumentException("DELETE requires a fileId");
-        }
-        // deleteFileAtomically locks FileEntry FOR UPDATE, verifies baseVersion, and deletes atomically
-        fileService.deleteFileAtomically(op.getUser().getId(), op.getFile().getId(), op.getBaseVersion(), leaseVerifier);
-        log.info("SYNC_DELETE_SUCCESS: opId={}, fileId={}", op.getId(), op.getFile().getId());
-    }
-
-    /**
-     * RENAME: Validate payload + atomically verify baseVersion + rename in ONE transaction.
-     * INVARIANT 10: Malformed RENAME never becomes COMPLETED.
-     */
-    private void executeRename(SyncOperation op, Runnable leaseVerifier) {
-        if (op.getFile() == null) {
-            throw new IllegalArgumentException("RENAME requires a fileId");
-        }
-        if (op.getPayload() == null || op.getPayload().isBlank()) {
-            throw new IllegalArgumentException("RENAME payload is missing");
-        }
-
-        String newName;
-        try {
-            JsonNode node = objectMapper.readTree(op.getPayload());
-            if (!node.has("newName") || node.get("newName").isNull()) {
-                throw new IllegalArgumentException("RENAME payload missing 'newName' field");
-            }
-            newName = node.get("newName").asText().trim();
-            if (newName.isEmpty()) {
-                throw new IllegalArgumentException("RENAME newName must not be blank");
-            }
-            // Validate filename rules
-            FileService.validateName(newName);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-            throw new IllegalArgumentException("RENAME payload is not valid JSON: " + e.getMessage());
-        }
-
-        fileService.renameFileAtomically(op.getUser().getId(), op.getFile().getId(), op.getBaseVersion(), newName, leaseVerifier);
-        log.info("SYNC_RENAME_SUCCESS: opId={}, fileId={}, newName={}", op.getId(), op.getFile().getId(), newName);
-    }
-
-    /**
-     * MOVE: Validate payload + atomically verify baseVersion + move in ONE transaction.
-     * INVARIANT 10: Malformed MOVE never becomes COMPLETED.
-     */
-    private void executeMove(SyncOperation op, Runnable leaseVerifier) {
-        if (op.getFile() == null) {
-            throw new IllegalArgumentException("MOVE requires a fileId");
-        }
-        if (op.getPayload() == null || op.getPayload().isBlank()) {
-            throw new IllegalArgumentException("MOVE payload is missing");
-        }
-
-        Long targetFolderId;
-        try {
-            JsonNode node = objectMapper.readTree(op.getPayload());
-            if (!node.has("targetFolderId")) {
-                throw new IllegalArgumentException("MOVE payload missing 'targetFolderId' field");
-            }
-            targetFolderId = node.get("targetFolderId").isNull() ? null : node.get("targetFolderId").asLong();
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-            throw new IllegalArgumentException("MOVE payload is not valid JSON: " + e.getMessage());
-        }
-
-        fileService.moveFileAtomically(op.getUser().getId(), op.getFile().getId(), op.getBaseVersion(), targetFolderId, leaseVerifier);
-        log.info("SYNC_MOVE_SUCCESS: opId={}, fileId={}, targetFolderId={}", op.getId(), op.getFile().getId(), targetFolderId);
-    }
 
     /**
      * UPLOAD: Complete the upload session.

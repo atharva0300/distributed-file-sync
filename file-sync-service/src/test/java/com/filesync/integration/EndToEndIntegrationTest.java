@@ -6,7 +6,6 @@ import com.filesync.chunk.repository.ChunkRepository;
 import com.filesync.chunk.service.OrphanChunkCleanupService;
 import com.filesync.conflict.entity.Conflict;
 import com.filesync.conflict.repository.ConflictRepository;
-import com.filesync.conflict.service.ConflictService;
 import com.filesync.device.entity.Device;
 import com.filesync.device.repository.DeviceRepository;
 import com.filesync.file.entity.FileEntry;
@@ -46,7 +45,6 @@ public class EndToEndIntegrationTest {
     @Autowired private UploadService uploadService;
     @Autowired private SyncOperationRepository syncOperationRepository;
     @Autowired private ConflictRepository conflictRepository;
-    @Autowired private ConflictService conflictService;
     @Autowired private ChunkRepository chunkRepository;
     @Autowired private OrphanChunkCleanupService orphanChunkCleanupService;
     @Autowired private SyncWorker syncWorker;
@@ -57,7 +55,7 @@ public class EndToEndIntegrationTest {
      * End-to-end test that exercises:
      *   1. File upload (DeviceA creates v1)
      *   2. Concurrent conflicting upload by DeviceB (based on v0 → conflict)
-     *   3. Conflict creation and resolution (CREATE_CONFLICT_COPY)
+     *   3. Conflict detection
      *   4. Orphan chunk GC
      *
      * Correct timeline:
@@ -134,21 +132,10 @@ public class EndToEndIntegrationTest {
         Conflict conflict = conflicts.get(0);
         assertEquals(op.getId(), conflict.getOperation().getId());
 
-        // 9. Resolve Conflict using CREATE_CONFLICT_COPY
-        conflictService.resolveConflict(
-                user.getId(),
-                conflict.getOperation().getId(),
-                new com.filesync.conflict.dto.ConflictResolutionRequest(
-                        com.filesync.conflict.dto.ConflictResolutionRequest.ResolutionStrategy.CREATE_CONFLICT_COPY));
-
-        // Verify conflict copy was created alongside original
-        List<FileEntry> files = fileRepository.findByUserIdAndParentFolderIsNullAndDeletedFalse(user.getId());
-        assertEquals(2, files.size(), "Expected 2 files: original and conflict copy");
-
-        Optional<FileEntry> conflictCopyOpt = files.stream()
-                .filter(f -> f.getName().contains(" (conflict "))
-                .findFirst();
-        assertTrue(conflictCopyOpt.isPresent(), "Conflict copy should exist");
+        // 9. The losing operation is marked CONFLICT and the server version is left untouched
+        SyncOperation conflictedOp = syncOperationRepository.findById(op.getId()).orElseThrow();
+        assertEquals("CONFLICT", conflictedOp.getStatus());
+        assertEquals(1, fileRepository.findById(file.getId()).orElseThrow().getCurrentVersion());
 
         // 10. GC: create an orphaned chunk (no references) and verify it gets cleaned up
         com.filesync.chunk.entity.Chunk orphan = new com.filesync.chunk.entity.Chunk("orphanHash", 1024L, "orphanKey");

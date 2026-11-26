@@ -8,7 +8,6 @@ import com.filesync.device.entity.DeviceType;
 import com.filesync.device.repository.DeviceRepository;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.repository.FileRepository;
-import com.filesync.file.service.FileService;
 import com.filesync.sync.entity.SyncOperation;
 import com.filesync.sync.repository.SyncOperationRepository;
 import com.filesync.sync.service.SyncWorker;
@@ -45,7 +44,7 @@ class SyncWorkerSchedulingTest {
     @Autowired DeviceRepository deviceRepository;
     @Autowired FileRepository fileRepository;
     @Autowired ThreadPoolTaskScheduler taskScheduler;
-    @MockBean FileService fileService;
+    @MockBean com.filesync.upload.service.UploadService uploadService;
     @MockBean com.filesync.client.StorageServiceClient storage;
 
     @Test
@@ -54,18 +53,19 @@ class SyncWorkerSchedulingTest {
         Device device = deviceRepository.save(new Device(user, "d", DeviceType.DESKTOP, UUID.randomUUID().toString()));
 
         int total = 5; // more than the worker pool (2 in tests/default)
-        Set<Long> ourFiles = ConcurrentHashMap.newKeySet();
+        Set<Long> ourSessions = ConcurrentHashMap.newKeySet();
         List<Long> opIds = new ArrayList<>();
         for (int i = 0; i < total; i++) {
             FileEntry f = fileRepository.save(new FileEntry(user, null, "s-" + UUID.randomUUID(), false));
-            ourFiles.add(f.getId());
             SyncOperation op = new SyncOperation();
             op.setUser(user);
             op.setFile(f);
             op.setDevice(device);
-            op.setOperationType("RENAME");
+            op.setOperationType("UPLOAD");
             op.setStatus("PENDING");
-            op.setPayload("{\"newName\":\"n-" + UUID.randomUUID() + "\"}");
+            long sessionId = 900_000L + i;
+            ourSessions.add(sessionId);
+            op.setUploadSessionId(sessionId);
             op.setAvailableAt(LocalDateTime.now());
             op.setCreatedAt(LocalDateTime.now());
             op.setUpdatedAt(LocalDateTime.now());
@@ -76,8 +76,8 @@ class SyncWorkerSchedulingTest {
         AtomicInteger maxInFlight = new AtomicInteger();
         AtomicInteger finished = new AtomicInteger();
         CountDownLatch release = new CountDownLatch(1);
-        when(fileService.renameFileAtomically(anyLong(), anyLong(), any(), any(), any())).thenAnswer(inv -> {
-            if (!ourFiles.contains(inv.<Long>getArgument(1))) {
+        when(uploadService.completeUpload(anyLong(), anyLong(), any())).thenAnswer(inv -> {
+            if (!ourSessions.contains(inv.<Long>getArgument(1))) {
                 return null;
             }
             int now = inFlight.incrementAndGet();
