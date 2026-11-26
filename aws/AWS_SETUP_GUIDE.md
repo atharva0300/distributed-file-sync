@@ -254,25 +254,8 @@ sudo journalctl -u filesync -f
 
 ---
 
-## 7. Managing Costs: Pausing Compute vs. Complete Teardown
+## 7. Teardown
 
-### Option A: Temporarily Pausing Compute (Day-to-Day Demo Use)
-When you finish a demo session for the day and want to pause active compute charges:
-```bash
-./aws/stop-environment.sh filesync-prod us-east-1
-```
-When ready to resume testing:
-```bash
-./aws/start-environment.sh filesync-prod us-east-1
-```
-
-> [!WARNING]
-> **Idle Storage & Automatic Restart Notice**:
-> - Stopping EC2 and RDS pauses per-second compute charges, but **provisioned storage (20 GB gp3 EBS root volume, 20 GB gp3 RDS storage) and applicable backup storage continue to incur monthly charges while provisioned**.
-> - Public IPv4 addresses may also continue to incur hourly charges ($0.005/hour) unless covered by account plan benefits.
-> - AWS **automatically restarts stopped RDS database instances after 7 consecutive days**.
-
-### Option B: Complete Teardown (Preferred Final Teardown Method)
-For the lowest ongoing cost, **deleting the CloudFormation stack after use is the preferred teardown method** for this temporary interview project:
+Deleting the CloudFormation stack removes everything:
 1. **Empty the S3 Bucket**: Go to **S3** -> Select `filesync-chunks-...` bucket -> Click **Empty** -> Type `permanently delete` (or run `aws s3 rm s3://<bucket-name> --recursive`).
 2. **Delete CloudFormation Stack**: Go to **CloudFormation** -> Select `filesync-prod` -> Click **Delete** (or run `aws cloudformation delete-stack --stack-name filesync-prod`). This cleanly terminates the EC2 instance, EBS root volume, RDS database, VPC, and all associated security groups in minutes.

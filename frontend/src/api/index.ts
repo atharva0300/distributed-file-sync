@@ -68,8 +68,6 @@ export const uploadApi = {
     sessionId: number
   ) =>
     api.post<ApiResponse<string[]>>(`/upload/delta?fileId=${fileId}`, { clientChunks, baseVersion, sessionId }),
-  getMissingChunks: (sessionId: number) =>
-    api.get<ApiResponse<number[]>>(`/upload/${sessionId}/missing`),
   getConfig: () =>
     api.get<ApiResponse<{ chunkingMode: string; targetChunkSize: number; minChunkSize: number; maxChunkSize: number; chunkSize: number }>>('/upload/config'),
 };

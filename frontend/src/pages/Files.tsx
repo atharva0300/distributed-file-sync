@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { get, set, del } from 'idb-keyval';
 import { filesApi, uploadApi, syncApi, devicesApi } from '../api';
 import { scanInWorker } from '../lib/scanInWorker';
 import { withRetry } from '../lib/retry';
@@ -16,17 +15,6 @@ function generateUUID(): string {
     const v = c === 'x' ? r : (r & 0x3) | 0x8;
     return v.toString(16);
   });
-}
-
-// ── IndexedDB session state ───────────────────────────────────────────────────
-interface UploadSessionState {
-  sessionId: number;
-  fileId: number;
-  fileHash: string;
-  baseVersion: number | undefined;
-  deviceId: number;
-  clientOperationId: string;
-  chunkSize: number;
 }
 
 async function waitForOperation(id: number, timeoutMs = 10 * 60_000) {
@@ -72,13 +60,13 @@ export default function Files() {
   }, []);
 
   /**
-   * Content-Defined Chunking (CDC) resumable upload flow:
+   * Content-Defined Chunking (CDC) upload flow:
    *
    * 1. Fetch authoritative CDC bounds (min/target/max chunk size) from /upload/config
    * 2. Read the file and compute content-defined chunk boundaries (same Rabin
    *    rolling-hash algorithm as the server — see lib/cdc.ts) and the full-file hash
    * 3. Determine fileId and baseVersion (new file vs. update to an existing one)
-   * 4. Resume a prior session for this file+hash from IndexedDB, or create a new one
+   * 4. Create an upload session
    * 5. Compute delta against the session (server tells us which chunk hashes it's
    *    missing; everything else already exists server-side and just needs linking)
    * 6. Upload missing chunks' bytes; link everything else without re-sending bytes
@@ -118,35 +106,10 @@ export default function Files() {
         baseVersion = undefined; // new file starts at v0
       }
 
-      // 4. Resume or create the upload session
-      const stateKey = `upload_${fileId}_${fileHash}`;
-      let savedState: UploadSessionState | undefined = await get(stateKey);
-      let sessionId: number;
-      let clientOperationId: string;
-
-      if (
-        savedState &&
-        savedState.fileId === fileId &&
-        savedState.deviceId === selectedDeviceId &&
-        savedState.baseVersion === baseVersion
-      ) {
-        sessionId = savedState.sessionId;
-        clientOperationId = savedState.clientOperationId;
-      } else {
-        const sessionRes = await withRetry(() => uploadApi.initUpload(fileId, selectedDeviceId, file.size, fileHash, baseVersion));
-        sessionId = sessionRes.data.data.sessionId;
-        clientOperationId = generateUUID(); // stable per upload attempt, stored in IDB
-        savedState = {
-          sessionId,
-          fileId,
-          fileHash,
-          baseVersion,
-          deviceId: selectedDeviceId,
-          clientOperationId,
-          chunkSize: targetChunkSize,
-        };
-        await set(stateKey, savedState);
-      }
+      // 4. Create the upload session; the operation id is stable so retrying the commit is idempotent
+      const sessionRes = await withRetry(() => uploadApi.initUpload(fileId, selectedDeviceId, file.size, fileHash, baseVersion));
+      const sessionId = sessionRes.data.data.sessionId;
+      const clientOperationId = generateUUID();
 
       // 5. Compute delta against the session. This both tells us which chunk
       //    hashes the server is missing AND records totalChunks on the session
@@ -159,17 +122,8 @@ export default function Files() {
       ));
       const missingHashes = new Set(deltaRes.data.data);
 
-      // Indices already uploaded in a resumed session don't need to be touched again.
-      let alreadyDoneIndices = new Set<number>();
-      try {
-        const missingRes = await uploadApi.getMissingChunks(sessionId);
-        alreadyDoneIndices = new Set(clientChunks.map(c => c.chunkIndex).filter(i => !missingRes.data.data.includes(i)));
-      } catch {
-        // Session may be brand new / not yet have totalChunks — nothing done yet.
-      }
-
-      const toUpload = clientChunks.filter(c => missingHashes.has(c.chunkHash) && !alreadyDoneIndices.has(c.chunkIndex));
-      const toLink = clientChunks.filter(c => !missingHashes.has(c.chunkHash) && !alreadyDoneIndices.has(c.chunkIndex));
+      const toUpload = clientChunks.filter(c => missingHashes.has(c.chunkHash));
+      const toLink = clientChunks.filter(c => !missingHashes.has(c.chunkHash));
 
       // 6a. Link chunks the server already has — no bytes sent.
       for (const c of toLink) {
@@ -202,8 +156,6 @@ export default function Files() {
 
       setUploadProgress(90);
 
-      setUploadProgress(90);
-
       // 7. Queue the UPLOAD operation. The server worker verifies and commits the version; its
       //    outcome is authoritative, so poll the operation instead of assuming success.
       //    clientOperationId is stable: retrying this call after a network failure is idempotent.
@@ -216,8 +168,7 @@ export default function Files() {
           : op.errorMessage || `Upload ${op.status.toLowerCase()}`);
       }
 
-      // 9. Clean up IDB state and refresh
-      await del(stateKey);
+      // 9. Refresh
       setUploadProgress(100);
       loadFiles();
     } catch (e: any) {
