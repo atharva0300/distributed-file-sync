@@ -39,10 +39,4 @@ class SecurityBehaviorTest {
         String token = tokens.generateToken(987654L, "nobody@example.com");
         mvc.perform(get("/api/sync/events").param("token", token)).andExpect(status().isUnauthorized());
     }
-
-    @Test
-    void swaggerIsNotExposedByDefault() throws Exception {
-        mvc.perform(get("/swagger-ui.html")).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api-docs")).andExpect(status().isUnauthorized());
-    }
 }

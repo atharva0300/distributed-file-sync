@@ -6,9 +6,6 @@ import com.filesync.file.entity.FileEntry;
 import com.filesync.file.service.FileService;
 import com.filesync.security.UserPrincipal;
 import com.filesync.client.StorageServiceClient;
-import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.security.SecurityRequirement;
-import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.InputStreamResource;
@@ -29,15 +26,12 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/files")
 @RequiredArgsConstructor
-@Tag(name = "Files", description = "File metadata and download")
-@SecurityRequirement(name = "bearerAuth")
 public class FileController {
 
     private final FileService fileService;
     private final StorageServiceClient storageClient;
 
     @PostMapping("/upload/init")
-    @Operation(summary = "Initialize a chunked file upload — returns fileId for subsequent chunk uploads")
     public ResponseEntity<ApiResponse<FileResponse>> initUpload(
             @AuthenticationPrincipal UserPrincipal principal,
             @Valid @RequestBody InitUploadRequest request) {
@@ -46,7 +40,6 @@ public class FileController {
     }
 
     @GetMapping
-    @Operation(summary = "List files (pass parentId for folder contents, omit for root)")
     public ResponseEntity<ApiResponse<List<FileResponse>>> listFiles(
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestParam(required = false) Long parentId) {
@@ -55,7 +48,6 @@ public class FileController {
     }
 
     @GetMapping("/{id}")
-    @Operation(summary = "Get file metadata")
     public ResponseEntity<ApiResponse<FileResponse>> getFile(
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable Long id) {
@@ -71,7 +63,6 @@ public class FileController {
      * sequentially to the client.
      */
     @GetMapping("/{id}/download")
-    @Operation(summary = "Download a file — assembled from chunks server-side")
     public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> downloadFile(
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable Long id) throws IOException {

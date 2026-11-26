@@ -118,15 +118,6 @@ public class SyncService {
                 .orElseThrow(() -> new NotFoundException("Operation not found: " + operationId));
     }
 
-    @Transactional(readOnly = true)
-    public Page<SyncOperationResponse> getOperationsByStatus(Long userId, String status, Pageable pageable) {
-        if (status == null || status.isBlank()) {
-            return operationRepository.findByUserId(userId, pageable).map(SyncOperationResponse::from);
-        }
-        return operationRepository.findByUserIdAndStatus(userId, status, pageable)
-                .map(SyncOperationResponse::from);
-    }
-
     // ──────────────────────────────────────────────────────────────────────────
     // Private helpers
     // ──────────────────────────────────────────────────────────────────────────

@@ -88,13 +88,6 @@
             <optional>true</optional>
         </dependency>
 
-        <!-- SpringDoc OpenAPI (Swagger) -->
-        <dependency>
-            <groupId>org.springdoc</groupId>
-            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-            <version>${springdoc.version}</version>
-        </dependency>
-
         <!-- Bucket4j for Rate Limiting -->
         <dependency>
             <groupId>com.bucket4j</groupId>

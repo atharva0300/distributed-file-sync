@@ -89,19 +89,6 @@ app:
     target-size: ${CHUNKING_TARGET_SIZE:4194304}  # 4 MB  (must be power of 2)
     max-size: ${CHUNKING_MAX_SIZE:8388608}    # 8 MB
 
-# SpringDoc / Swagger
-# Off unless SWAGGER_ENABLED=true (enabled in the dev profile): the API surface is not public in prod.
-springdoc:
-  api-docs:
-    enabled: ${SWAGGER_ENABLED:false}
-    path: /api-docs
-  swagger-ui:
-    enabled: ${SWAGGER_ENABLED:false}
-    path: /swagger-ui.html
-    tags-sorter: alpha
-    operations-sorter: alpha
-  default-produces-media-type: application/json
-
 # Logging
 logging:
   level:

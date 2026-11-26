@@ -49,28 +49,6 @@ public class DeviceService {
                 .toList();
     }
 
-    @Transactional
-    public DeviceResponse updateStatus(Long userId, Long deviceId, DeviceStatus status) {
-        Device device = deviceRepository.findByIdAndUserId(deviceId, userId)
-                .orElseThrow(() -> new NotFoundException("Device not found: " + deviceId));
-
-        device.setStatus(status);
-        device.setLastSeenAt(status == DeviceStatus.ONLINE ? LocalDateTime.now() : device.getLastSeenAt());
-        deviceRepository.save(device);
-
-        log.info("DEVICE_STATUS_UPDATED: deviceId={}, status={}", deviceId, status);
-        return DeviceResponse.from(device);
-    }
-
-    @Transactional
-    public void deleteDevice(Long userId, Long deviceId) {
-        Device device = deviceRepository.findByIdAndUserId(deviceId, userId)
-                .orElseThrow(() -> new NotFoundException("Device not found: " + deviceId));
-
-        deviceRepository.delete(device);
-        log.info("DEVICE_DELETED: deviceId={}, userId={}", deviceId, userId);
-    }
-
     @Transactional(readOnly = true)
     public Device getDeviceAndVerifyOwnership(Long deviceId, Long userId) {
         return deviceRepository.findByIdAndUserId(deviceId, userId)

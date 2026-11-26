@@ -15,7 +15,6 @@ import com.filesync.device.repository.DeviceRepository;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.repository.FileRepository;
 import com.filesync.upload.dto.UploadInitResponse;
-import com.filesync.upload.dto.UploadSessionResponse;
 import com.filesync.upload.dto.DeltaRequest;
 import com.filesync.upload.entity.UploadSession;
 import com.filesync.upload.entity.UploadSessionChunk;
@@ -715,90 +714,5 @@ public class UploadService {
                 fileId, userId, clientManifest.size(), serverHashes.size(), missingHashes.size());
 
         return missingHashes;
-    }
-
-    // ──────────────────────────────────────────────────────────────────────────
-    // Session queries
-    // ──────────────────────────────────────────────────────────────────────────
-
-    @Transactional(readOnly = true)
-    public UploadSessionResponse getSession(Long userId, Long sessionId) {
-        UploadSession session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new NotFoundException("Session not found"));
-        if (!session.getFile().getUser().getId().equals(userId)) {
-            throw new com.filesync.common.exception.ForbiddenException("Unauthorized session access");
-        }
-        return UploadSessionResponse.from(session);
-    }
-
-    @Transactional(readOnly = true)
-    public List<Integer> getMissingChunks(Long userId, Long sessionId) {
-        UploadSession session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new NotFoundException("Session not found"));
-        if (!session.getFile().getUser().getId().equals(userId)) {
-            throw new com.filesync.common.exception.ForbiddenException("Unauthorized session access");
-        }
-
-        // Zero-byte file: no chunks expected
-        if (session.getExpectedFileSize() == 0) {
-            return List.of();
-        }
-
-        List<UploadSessionChunk> uploadedChunks =
-                sessionChunkRepository.findByUploadSessionIdOrderByChunkIndexAsc(sessionId);
-        List<Integer> uploadedIndices = uploadedChunks.stream()
-                .map(UploadSessionChunk::getChunkIndex).toList();
-
-        int expectedChunks;
-        if (session.getTotalChunks() != null) {
-            // CDC: use totalChunks recorded when delta was computed
-            expectedChunks = session.getTotalChunks();
-        } else {
-            // CDC without delta yet: totalChunks unknown — return empty (client must compute delta first)
-            log.warn("getMissingChunks called for CDC session {} before delta was computed; returning empty", sessionId);
-            return List.of();
-        }
-
-        List<Integer> missing = new ArrayList<>();
-        for (int i = 0; i < expectedChunks; i++) {
-            if (!uploadedIndices.contains(i)) {
-                missing.add(i);
-            }
-        }
-        return missing;
-    }
-
-    // ──────────────────────────────────────────────────────────────────────────
-    // Abort
-    // ──────────────────────────────────────────────────────────────────────────
-
-    @Transactional
-    public void abortSession(Long userId, Long sessionId) {
-        UploadSession session = sessionRepository.findByIdForUpdate(sessionId)
-                .orElseThrow(() -> new NotFoundException("Session not found"));
-        if (!session.getFile().getUser().getId().equals(userId)) {
-            throw new com.filesync.common.exception.ForbiddenException("Unauthorized session access");
-        }
-
-        if (session.getStatus() == UploadSessionStatus.ABORTED) {
-            return;
-        }
-        if (session.getStatus() == UploadSessionStatus.COMPLETED
-                || session.getStatus() == UploadSessionStatus.EXPIRED) {
-            throw new IllegalStateException("Cannot abort session in terminal state: " + session.getStatus());
-        }
-
-        int updated = sessionRepository.transitionStatus(
-                sessionId, UploadSessionStatus.ABORTED,
-                List.of(UploadSessionStatus.INITIATED, UploadSessionStatus.UPLOADING, UploadSessionStatus.FINALIZING));
-
-        if (updated == 0) {
-            UploadSession reloaded = sessionRepository.findById(sessionId).orElseThrow();
-            if (reloaded.getStatus() == UploadSessionStatus.ABORTED) {
-                return;
-            }
-            throw new IllegalStateException("Cannot abort session in state: " + reloaded.getStatus());
-        }
-        log.info("UPLOAD_SESSION_ABORTED: sessionId={}, userId={}", sessionId, userId);
     }
 }

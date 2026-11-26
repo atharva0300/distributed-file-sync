@@ -55,11 +55,7 @@ public class ZeroByteFileTest {
         assertEquals(0L, updatedFile.getFileSize(), "File size should be 0");
         assertEquals(emptyHash, updatedFile.getFileHash(), "File hash should be the empty SHA-256 hash");
 
-        // 5. Check missing chunks (should return empty list)
-        var missingChunks = uploadService.getMissingChunks(user.getId(), sessionId);
-        assertEquals(0, missingChunks.size(), "Should have no missing chunks for 0-byte file");
-
-        // 6. Download manifest (should have empty chunk hashes)
+        // 5. Download manifest (should have empty chunk hashes)
         var manifest = fileService.getDownloadManifest(user.getId(), file.getId());
         assertEquals(0, manifest.chunkHashes().size(), "Download manifest should have 0 chunks");
         assertEquals(0L, manifest.fileSize(), "Manifest size should be 0");

@@ -206,10 +206,10 @@ echo -e "  → Starting ${BOLD}File/Sync Service${NC} (Port 8080 - Metadata, Aut
 ./mvnw -pl file-sync-service spring-boot:run > logs/file-sync-service.log 2>&1 &
 BACKEND_PID=$!
 
-echo -n "    Waiting for File/Sync Service API docs"
+echo -n "    Waiting for File/Sync Service"
 BACKEND_READY=0
 for i in $(seq 1 60); do
-  if curl -s http://localhost:8080/api-docs >/dev/null 2>&1; then
+  if curl -s http://localhost:8080/actuator/health/readiness >/dev/null 2>&1; then
     BACKEND_READY=1
     break
   fi
@@ -262,7 +262,6 @@ echo -e "${BOLD}${GREEN}  🎉 Distributed File Sync Platform is completely ONLI
 echo -e "${BOLD}${GREEN}================================================================${NC}"
 echo -e "  • ${BOLD}Web Dashboard${NC}        : ${BLUE}http://localhost:5173${NC}"
 echo -e "  • ${BOLD}File/Sync Service API${NC}: ${BLUE}http://localhost:8080${NC}"
-echo -e "  • ${BOLD}Swagger Documentation${NC}: ${BLUE}http://localhost:8080/swagger-ui.html${NC}"
 echo -e "  • ${BOLD}Storage Service (CAS)${NC}: ${BLUE}http://localhost:8081/internal/health${NC}"
 echo -e "  • ${BOLD}PostgreSQL Database${NC}  : ${BLUE}localhost:5432 (db: ${POSTGRES_DB:-filesync})${NC}"
 echo -e "----------------------------------------------------------------"

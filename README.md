@@ -233,7 +233,6 @@ cd frontend && npm install && npm run dev       # Terminal 4
 ```
 
 - Web UI: `http://localhost:5173`
-- API & Swagger (only with `SWAGGER_ENABLED=true`): `http://localhost:8080/swagger-ui.html`
 - Health probes: `http://localhost:8080/actuator/health/readiness` (metrics at `/actuator/metrics` need a JWT)
 - Storage service health: `http://localhost:8081/internal/health`
 

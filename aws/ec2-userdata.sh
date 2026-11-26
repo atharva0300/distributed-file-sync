@@ -158,18 +158,6 @@ server {
         proxy_send_timeout 120s;
         proxy_read_timeout 120s;
     }
-
-    location /swagger-ui/ {
-        proxy_pass http://127.0.0.1:8080/swagger-ui/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-
-    location /api-docs {
-        proxy_pass http://127.0.0.1:8080/api-docs;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
 }
 NGINX_EOF
 

@@ -29,9 +29,6 @@ public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
 
-    @org.springframework.beans.factory.annotation.Value("${springdoc.swagger-ui.enabled:false}")
-    private boolean swaggerEnabled;
-
     @org.springframework.beans.factory.annotation.Value("${app.cors.allowed-origins:http://localhost:3000}")
     private String[] allowedOrigins;
 
@@ -49,9 +46,6 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers("/api/auth/**").permitAll();
                     auth.requestMatchers("/actuator/health/**", "/actuator/health").permitAll();
-                    if (swaggerEnabled) {
-                        auth.requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/api-docs/**").permitAll();
-                    }
                     auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .anyRequest().authenticated();
