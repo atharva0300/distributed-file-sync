@@ -2,13 +2,10 @@ package com.filesync.notification;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.connection.Message;
-import org.springframework.data.redis.connection.MessageListener;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,16 +20,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * plain-HTTP, auto-reconnecting) replaces what was previously a full
  * WebSocket/STOMP connection used in only one direction.
  *
- * <p>With a single instance (the default) events are delivered directly by
- * {@link SyncEventDispatcher}. With {@code app.notifications.backplane=redis} the dispatcher
- * publishes to Redis instead and {@code onMessage} is invoked on every instance, so a user's SSE
- * connection is served regardless of which instance committed the change.
+ * <p>Events are delivered directly by {@link SyncEventDispatcher} to the SSE connections held
+ * by this instance (single-instance deployment).
  *
  * <p>Binary data is NEVER sent over this channel — only notification metadata.
  */
 @Slf4j
 @Service
-public class SyncNotificationService implements MessageListener {
+public class SyncNotificationService {
 
     private final ObjectMapper objectMapper;
 
@@ -63,17 +58,6 @@ public class SyncNotificationService implements MessageListener {
             cleanup.run();
         }
         return emitter;
-    }
-
-    @Override
-    public void onMessage(Message message, byte[] pattern) {
-        try {
-            String body = new String(message.getBody(), StandardCharsets.UTF_8);
-            SyncEvent event = objectMapper.readValue(body, SyncEvent.class);
-            broadcast(event);
-        } catch (Exception e) {
-            log.error("Failed to process Redis message", e);
-        }
     }
 
     /** Pushes the event to every SSE connection of its user on this instance. */

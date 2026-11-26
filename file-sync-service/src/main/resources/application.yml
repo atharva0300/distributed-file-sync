@@ -30,13 +30,6 @@ spring:
     locations: classpath:db/migration
     baseline-on-migrate: true
 
-  data:
-    redis:
-      host: ${SPRING_DATA_REDIS_HOST:localhost}
-      port: ${SPRING_DATA_REDIS_PORT:6379}
-      repositories:
-        enabled: false
-
   servlet:
     multipart:
       enabled: true
@@ -48,10 +41,6 @@ spring:
 
 # Application configuration
 app:
-  notifications:
-    # local: events are pushed to this instance's SSE clients (single instance, no Redis needed).
-    # redis: events go through Redis pub/sub so every instance can serve every user's SSE connection.
-    backplane: ${NOTIFICATIONS_BACKPLANE:local}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
   jwt:
@@ -125,10 +114,6 @@ logging:
 # Liveness/readiness probes are public (orchestrators call them unauthenticated); metrics need
 # an authenticated caller. Health details are hidden from anonymous callers.
 management:
-  health:
-    # Redis is optional (only the redis backplane uses it); an unused Redis must not fail readiness.
-    redis:
-      enabled: ${REDIS_HEALTH_ENABLED:false}   # set true together with NOTIFICATIONS_BACKPLANE=redis
   endpoints:
     web:
       exposure:

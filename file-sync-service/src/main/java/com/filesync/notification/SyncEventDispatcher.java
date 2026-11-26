@@ -16,22 +16,15 @@ import org.springframework.transaction.event.TransactionalEventListener;
 public class SyncEventDispatcher {
 
     private final SyncNotificationService notificationService;
-    private final SyncEventBackplane backplane;
 
-    public SyncEventDispatcher(SyncNotificationService notificationService,
-                               org.springframework.beans.factory.ObjectProvider<SyncEventBackplane> backplane) {
+    public SyncEventDispatcher(SyncNotificationService notificationService) {
         this.notificationService = notificationService;
-        this.backplane = backplane.getIfAvailable();
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onCommitted(SyncEvent event) {
         try {
-            if (backplane != null) {
-                backplane.publish(event);
-            } else {
-                notificationService.broadcast(event);
-            }
+            notificationService.broadcast(event);
         } catch (Exception e) {
             log.error("SYNC_EVENT_DELIVERY_FAILED: type={}, userId={}", event.eventType(), event.userId(), e);
         }

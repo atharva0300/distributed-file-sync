@@ -25,7 +25,7 @@ class ActuatorHealthTest {
     }
 
     @Test
-    void overallHealthIsUpWithDatabaseAndWithoutRedis() throws Exception {
+    void overallHealthIsUpWithDatabase() throws Exception {
         mvc.perform(get("/actuator/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
     }
 
