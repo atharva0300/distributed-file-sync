@@ -91,7 +91,7 @@ public class OrphanChunkCleanupService {
 
     /**
      * Phase 1 (short tx): lock the row, re-verify state/age/references, mark DELETING.
-     * Phase 2 (no tx): delete the bytes from storage-service (idempotent).
+     * Phase 2 (no tx): delete the bytes from S3 (idempotent).
      * Phase 3 (short tx): delete the row if still DELETING and still unreferenced.
      */
     private void collect(Long chunkId, ChunkStatus expectedStatus, LocalDateTime grace) {

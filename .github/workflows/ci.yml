@@ -6,29 +6,6 @@ on:
   pull_request:
 
 jobs:
-  sources-tracked:
-    # Guards against a service existing only on a developer's machine (e.g. storage-service
-    # sources ignored by a stray .gitignore rule, which the build then silently misses).
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Required sources are tracked by Git
-        run: |
-          for path in \
-            storage-service/pom.xml \
-            storage-service/src/main/java/com/filesync/storage/StorageServiceApplication.java \
-            storage-service/src/main/java/com/filesync/storage/config/InternalAuthFilter.java \
-            storage-service/src/main/java/com/filesync/storage/service/LocalFileStorageService.java \
-            storage-service/src/main/java/com/filesync/storage/service/S3FileStorageService.java \
-            file-sync-service/pom.xml; do
-            git ls-files --error-unmatch "$path" >/dev/null || { echo "::error::$path is not tracked by Git"; exit 1; }
-          done
-          count=$(git ls-files 'storage-service/src/main/**.java' | wc -l)
-          [ "$count" -ge 5 ] || { echo "::error::storage-service has only $count tracked Java sources"; exit 1; }
-          if git check-ignore -q storage-service/src/main/java/com/filesync/storage/StorageServiceApplication.java; then
-            echo "::error::storage-service sources match a .gitignore rule"; exit 1
-          fi
-
   backend:
     runs-on: ubuntu-latest
     services:
@@ -54,7 +31,7 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - name: Compile, test and package both services
+      - name: Compile, test and package all services
         run: mvn -B -ntp verify
 
   frontend:

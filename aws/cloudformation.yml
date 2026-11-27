@@ -53,6 +53,14 @@ Parameters:
       Default is a dummy non-routable TEST-NET-1 IP (192.0.2.1/32) to prevent accidental open exposure.
       You MUST replace this with your public IP address in /32 CIDR format. NEVER use 0.0.0.0/0.
 
+  FrontendOrigin:
+    Type: String
+    Default: '*'
+    Description: >-
+      Origin the browser app is served from (e.g. https://files.example.com). Browsers upload and download
+      chunks directly to S3 through presigned URLs, so the bucket must allow this origin (CORS).
+      '*' is acceptable for a first deployment; tighten it once you have a domain.
+
   LatestAmiId:
     Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
     Default: '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64'
@@ -265,7 +273,7 @@ Resources:
           Value: !Sub '${EnvironmentName}-rds-sg'
 
   # ============================================================================
-  # 3. AMAZON S3 STORAGE (Chunks CAS Bucket)
+  # 3. AMAZON S3 STORAGE (Chunks bucket; clients transfer chunks directly via presigned URLs)
   # ============================================================================
   ChunksBucket:
     Type: AWS::S3::Bucket
@@ -280,6 +288,13 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref FrontendOrigin]
+            AllowedMethods: [GET, PUT, HEAD]
+            AllowedHeaders: ['*']
+            ExposedHeaders: [ETag]
+            MaxAge: 3000
       LifecycleConfiguration:
         Rules:
           - Id: AbortIncompleteMultipartUploadRule

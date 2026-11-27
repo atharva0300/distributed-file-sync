@@ -1,11 +1,12 @@
 #!/bin/bash
 # ==============================================================================
-# Distributed File Sync - Local Development Orchestrator (Two-Service Architecture)
+# Distributed File Sync - Local Development Orchestrator
 # Starts:
 #   1. PostgreSQL 16 (Port 5432 via Docker Compose)
-#   2. Storage Service (Port 8081 via Spring Boot)
-#   3. File/Sync Service (Port 8080 via Spring Boot)
-#   4. React Frontend (Port 5173 via Vite)
+#   2. MinIO, an S3-compatible object store (Port 9000 via Docker Compose)
+#   3. API service (Port 8080 via Spring Boot)
+#   4. Worker service (Port 8081 via Spring Boot)
+#   5. React Frontend (Port 5173 via Vite)
 # ==============================================================================
 set -e
 
@@ -19,7 +20,7 @@ NC='\033[0m' # No Color
 
 echo -e "${BOLD}${BLUE}================================================================${NC}"
 echo -e "${BOLD}${BLUE}  Distributed File Sync — Local Development Orchestrator        ${NC}"
-echo -e "${BOLD}${BLUE}  (Minimal Two-Service Architecture: Port 8080 & Port 8081)    ${NC}"
+echo -e "${BOLD}${BLUE}  (API :8080, Worker :8081, MinIO :9000, Postgres :5432)       ${NC}"
 echo -e "${BOLD}${BLUE}================================================================${NC}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,12 +65,15 @@ POSTGRES_PASSWORD=${DB_PASS}
 DATABASE_URL=jdbc:postgresql://localhost:5432/filesync
 DATABASE_USERNAME=filesync
 DATABASE_PASSWORD=${DB_PASS}
-STORAGE_SERVICE_URL=http://localhost:8081
+API_SERVICE_URL=http://localhost:8080
 JWT_SECRET=$(rand_hex)
 JWT_EXPIRATION_MS=86400000
-STORAGE_TYPE=local
-STORAGE_PATH=./storage
 INTERNAL_API_KEY=$(rand_hex)
+S3_BUCKET_NAME=filesync-chunks
+S3_ENDPOINT=http://localhost:9000
+S3_PUBLIC_ENDPOINT=http://localhost:9000
+S3_ACCESS_KEY=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+S3_SECRET_KEY=$(rand_hex)
 EOF
 fi
 
@@ -80,12 +84,12 @@ source .env
 set +a
 echo -e "  ✓ Environment loaded from .env"
 
-# Create logs & storage directory
-mkdir -p logs storage
+# Create logs directory
+mkdir -p logs
 
 # ── 2. Port Sanitation ────────────────────────────────────────────────────────
-echo -e "\n${BOLD}[2/5] Sanitizing ports (5432, 8080, 8081, 5173)...${NC}"
-for port in 5432 8080 8081 5173; do
+echo -e "\n${BOLD}[2/5] Sanitizing ports (5432, 9000, 8080, 8081, 5173)...${NC}"
+for port in 5432 9000 8080 8081 5173; do
   PIDS=$(lsof -t -i:"$port" 2>/dev/null || true)
   if [ -n "$PIDS" ]; then
     # Don't kill Docker proxy if it's the target postgres container
@@ -104,9 +108,9 @@ done
 echo -e "\n${BOLD}[3/5] Initializing PostgreSQL (Port 5432)...${NC}"
 if docker info >/dev/null 2>&1; then
   if docker compose version >/dev/null 2>&1; then
-    docker compose up -d postgres
+    docker compose up -d postgres minio minio-init
   else
-    docker-compose up -d postgres
+    docker-compose up -d postgres minio minio-init
   fi
 
   echo -n "  Waiting for PostgreSQL database engine..."
@@ -148,7 +152,7 @@ else
 fi
 
 # ── Setup Process Cleanup Trap ────────────────────────────────────────────────
-STORAGE_PID=""
+WORKER_PID=""
 BACKEND_PID=""
 FRONTEND_PID=""
 
@@ -160,11 +164,11 @@ cleanup() {
   fi
   if [ -n "$BACKEND_PID" ]; then
     kill "$BACKEND_PID" 2>/dev/null || true
-    echo "  ✓ Stopped File/Sync Service (PID $BACKEND_PID)"
+    echo "  ✓ Stopped API service (PID $BACKEND_PID)"
   fi
-  if [ -n "$STORAGE_PID" ]; then
-    kill "$STORAGE_PID" 2>/dev/null || true
-    echo "  ✓ Stopped Storage Service (PID $STORAGE_PID)"
+  if [ -n "$WORKER_PID" ]; then
+    kill "$WORKER_PID" 2>/dev/null || true
+    echo "  ✓ Stopped Worker service (PID $WORKER_PID)"
   fi
   echo -e "${GREEN}All local services stopped cleanly.${NC}"
   exit 0
@@ -175,40 +179,17 @@ trap cleanup INT TERM
 # ── 4. Start Backend Microservices ────────────────────────────────────────────
 echo -e "\n${BOLD}[4/5] Launching Backend Microservices...${NC}"
 
-# A. Storage Service (:8081)
-echo -e "  → Starting ${BOLD}Storage Service${NC} (Port 8081 - Content-Addressable Storage)..."
-./mvnw -pl storage-service spring-boot:run > logs/storage-service.log 2>&1 &
-STORAGE_PID=$!
+echo -e "  → Building services (Maven, tests skipped)..."
+./mvnw -q -DskipTests package || { echo -e "${RED}Build failed${NC}"; cleanup; exit 1; }
 
-echo -n "    Waiting for Storage Service health probe"
-STORAGE_READY=0
-for i in $(seq 1 45); do
-  if curl -s http://localhost:8081/internal/health 2>/dev/null | grep -q '"status":"UP"'; then
-    STORAGE_READY=1
-    break
-  fi
-  echo -n "."
-  sleep 1
-done
-echo ""
-
-if [ $STORAGE_READY -eq 1 ]; then
-  echo -e "    ${GREEN}✓ Storage Service is healthy on http://localhost:8081${NC}"
-else
-  echo -e "    ${RED}✗ Storage Service failed to become ready! Last 20 lines of log:${NC}"
-  tail -n 20 logs/storage-service.log
-  cleanup
-  exit 1
-fi
-
-# B. File/Sync Service (:8080)
-echo -e "  → Starting ${BOLD}File/Sync Service${NC} (Port 8080 - Metadata, Auth & Sync Engine)..."
-./mvnw -pl file-sync-service spring-boot:run > logs/file-sync-service.log 2>&1 &
+# A. API service (:8080). It owns database migrations, so it starts first.
+echo -e "  → Starting ${BOLD}API service${NC} (Port 8080 - Auth, Metadata, Presigned URLs, SSE)..."
+java -jar file-sync-service/target/file-sync-service-1.0.0.jar > logs/file-sync-service.log 2>&1 &
 BACKEND_PID=$!
 
-echo -n "    Waiting for File/Sync Service"
+echo -n "    Waiting for API service"
 BACKEND_READY=0
-for i in $(seq 1 60); do
+for i in $(seq 1 90); do
   if curl -s http://localhost:8080/actuator/health/readiness >/dev/null 2>&1; then
     BACKEND_READY=1
     break
@@ -219,10 +200,36 @@ done
 echo ""
 
 if [ $BACKEND_READY -eq 1 ]; then
-  echo -e "    ${GREEN}✓ File/Sync Service is ready on http://localhost:8080${NC}"
+  echo -e "    ${GREEN}✓ API service is ready on http://localhost:8080${NC}"
 else
-  echo -e "    ${RED}✗ File/Sync Service failed to become ready! Last 20 lines of log:${NC}"
+  echo -e "    ${RED}✗ API service failed to become ready! Last 20 lines of log:${NC}"
   tail -n 20 logs/file-sync-service.log
+  cleanup
+  exit 1
+fi
+
+# B. Worker service (:8081): sync queue, upload verification, garbage collection.
+echo -e "  → Starting ${BOLD}Worker service${NC} (Port 8081 - Sync Queue, Verification, GC)..."
+java -jar sync-worker-service/target/sync-worker-service-1.0.0.jar > logs/sync-worker-service.log 2>&1 &
+WORKER_PID=$!
+
+echo -n "    Waiting for Worker service"
+WORKER_READY=0
+for i in $(seq 1 90); do
+  if curl -s http://localhost:8081/actuator/health/readiness >/dev/null 2>&1; then
+    WORKER_READY=1
+    break
+  fi
+  echo -n "."
+  sleep 1
+done
+echo ""
+
+if [ $WORKER_READY -eq 1 ]; then
+  echo -e "    ${GREEN}✓ Worker service is ready on http://localhost:8081${NC}"
+else
+  echo -e "    ${RED}✗ Worker service failed to become ready! Last 20 lines of log:${NC}"
+  tail -n 20 logs/sync-worker-service.log
   cleanup
   exit 1
 fi
@@ -261,13 +268,14 @@ echo -e "\n${BOLD}${GREEN}======================================================
 echo -e "${BOLD}${GREEN}  🎉 Distributed File Sync Platform is completely ONLINE!       ${NC}"
 echo -e "${BOLD}${GREEN}================================================================${NC}"
 echo -e "  • ${BOLD}Web Dashboard${NC}        : ${BLUE}http://localhost:5173${NC}"
-echo -e "  • ${BOLD}File/Sync Service API${NC}: ${BLUE}http://localhost:8080${NC}"
-echo -e "  • ${BOLD}Storage Service (CAS)${NC}: ${BLUE}http://localhost:8081/internal/health${NC}"
+echo -e "  • ${BOLD}API service${NC}          : ${BLUE}http://localhost:8080${NC}"
+echo -e "  • ${BOLD}Worker service${NC}       : ${BLUE}http://localhost:8081/actuator/health${NC}"
+echo -e "  • ${BOLD}MinIO (S3)${NC}          : ${BLUE}http://localhost:9000${NC}"
 echo -e "  • ${BOLD}PostgreSQL Database${NC}  : ${BLUE}localhost:5432 (db: ${POSTGRES_DB:-filesync})${NC}"
 echo -e "----------------------------------------------------------------"
 echo -e "  ${BOLD}Live Log Streaming Commands:${NC}"
 echo -e "    tail -f logs/file-sync-service.log"
-echo -e "    tail -f logs/storage-service.log"
+echo -e "    tail -f logs/sync-worker-service.log"
 echo -e "    tail -f logs/frontend.log"
 echo -e "================================================================"
 echo -e "${BOLD}Press Ctrl+C to stop all services simultaneously.${NC}\n"

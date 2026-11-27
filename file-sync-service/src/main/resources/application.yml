@@ -30,12 +30,6 @@ spring:
     locations: classpath:db/migration
     baseline-on-migrate: true
 
-  servlet:
-    multipart:
-      enabled: true
-      max-file-size: 100MB
-      max-request-size: 110MB
-
   scheduling:
     enabled: true
 

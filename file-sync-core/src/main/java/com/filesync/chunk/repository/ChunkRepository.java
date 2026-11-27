@@ -53,7 +53,7 @@ public interface ChunkRepository extends JpaRepository<Chunk, Long>, ChunkReposi
 
     /**
      * Find stale STAGING chunks — these are chunks where the S3/storage upload was initiated
-     * but never completed (e.g., storage-service crash, network failure).
+     * but never completed (e.g., the client never uploaded the bytes or the confirm call failed).
      *
      * STAGING chunks older than the grace period are safe to delete because:
      *   - No ACTIVE reference can exist (STAGING never transitions if upload failed)

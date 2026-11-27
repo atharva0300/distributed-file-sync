@@ -17,7 +17,7 @@ import java.util.List;
  * <pre>{@code
  * for (ChunkInfo c : manifest.chunks()) {
  *     byte[] chunkData = downloadChunk(c.hash());
- *     // chunkData.length == c.size()   (verified by storage service)
+ *     // chunkData.length == c.size()   (verified by the client against the chunk's SHA-256)
  *     outputStream.write(chunkData);
  * }
  * }</pre>

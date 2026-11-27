@@ -76,7 +76,7 @@ The easiest and safest way to provision the entire architecture without manual e
 
 CloudFormation will automatically create:
 - The VPC, Subnets, and S3 Gateway Endpoint
-- The S3 Bucket with encryption and 1-day multipart lifecycle rule
+- The S3 Bucket with encryption, CORS for direct browser transfers and a 1-day multipart lifecycle rule
 - The RDS PostgreSQL instance and Security Groups
 - The IAM Instance Profile and EC2 instance
 
@@ -101,6 +101,10 @@ If you prefer setting up resources individually:
 - Region: `us-east-1`
 - Block Public Access: **Keep all checked** (Private bucket)
 - Bucket Encryption: **SSE-S3** (Default AES256)
+- CORS (Permissions tab -> Cross-origin resource sharing): browsers upload and download chunks directly through presigned URLs, so allow your site's origin:
+  ```json
+  [{"AllowedOrigins": ["https://your.domain"], "AllowedMethods": ["GET", "PUT", "HEAD"], "AllowedHeaders": ["*"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3000}]
+  ```
 - Lifecycle rules: Create rule named `abort-incomplete-multipart` -> Check **Delete expired object delete markers or incomplete multipart uploads** -> 1 day.
 
 ### 2. RDS PostgreSQL Database
@@ -189,9 +193,7 @@ Populate it with your actual RDS endpoint (from CloudFormation outputs), databas
 ```env
 AWS_REGION=us-east-1
 S3_BUCKET_NAME=filesync-chunks-YOUR_ACCOUNT_ID
-STORAGE_TYPE=s3
-STORAGE_PORT=8081
-STORAGE_SERVICE_URL=http://localhost:8081
+API_SERVICE_URL=http://localhost:8080
 
 DATABASE_URL=jdbc:postgresql://<YOUR_RDS_ENDPOINT>:5432/filesync
 DATABASE_USERNAME=filesync_admin
@@ -199,7 +201,7 @@ DATABASE_PASSWORD=<YOUR_RDS_PASSWORD>
 
 JWT_SECRET=<output of: openssl rand -hex 32>
 JWT_EXPIRATION_MS=86400000
-# Shared secret that authenticates file-sync-service to storage-service (required; both services read it)
+# Shared secret that authenticates the worker's calls to the API's /internal endpoints (required; both services read it)
 INTERNAL_API_KEY=<output of: openssl rand -hex 32>
 SERVER_PORT=8080
 ```
@@ -220,20 +222,20 @@ From your local workstation terminal, run the automated deploy script:
 This script will:
 1. Sync project source code to EC2 (safely excluding local `.env` and build artifacts).
 2. Install frontend dependencies and build the static assets (`npm run build`).
-3. Build the backend microservices with Maven (`./mvnw clean package -DskipTests`).
-4. Enable and start both `storage-service` and `filesync` systemd services.
+3. Build the API and worker services with Maven (`./mvnw clean package -DskipTests`).
+4. Enable and start the `filesync` (API) and `filesync-worker` systemd services.
 5. Reload Nginx.
 
 ### Step 4: Check Service Status and Logs
 SSH back into the EC2 instance to verify both services:
 ```bash
 # Verify both services are active (running)
-sudo systemctl status storage-service filesync
+sudo systemctl status filesync filesync-worker
 
-# Follow live Storage Service logs (:8081)
-sudo journalctl -u storage-service -f
+# Follow live worker service logs (:8081)
+sudo journalctl -u filesync-worker -f
 
-# Follow live File/Sync Service logs (:8080)
+# Follow live API service logs (:8080)
 sudo journalctl -u filesync -f
 ```
 

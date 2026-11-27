@@ -151,4 +151,22 @@ class DirectUploadVerificationTest {
         assertThrows(com.filesync.common.exception.ForbiddenException.class,
                 () -> uploadService.confirmChunk(other.getId(), sessionId, 0, hash, data.length));
     }
+
+    @Test
+    void whenTheStoreReportsNoChecksumTheObjectIsReadBackAndVerified() {
+        store.setReportChecksums(false);
+        try {
+            uploadService.presignChunk(user.getId(), sessionId, 0, hash, data.length);
+            store.putUnchecked(hash, new byte[data.length]); // wrong content, same size
+            assertThrows(IllegalArgumentException.class,
+                    () -> uploadService.confirmChunk(user.getId(), sessionId, 0, hash, data.length));
+            assertEquals(ChunkStatus.STAGING, chunkRepository.findByHash(hash).orElseThrow().getStatus());
+
+            store.put(hash, data);
+            uploadService.confirmChunk(user.getId(), sessionId, 0, hash, data.length);
+            assertEquals(ChunkStatus.ACTIVE, chunkRepository.findByHash(hash).orElseThrow().getStatus());
+        } finally {
+            store.setReportChecksums(true);
+        }
+    }
 }

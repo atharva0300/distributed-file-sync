@@ -222,9 +222,12 @@ public class UploadService {
             throw new IllegalArgumentException(
                 "Stored chunk size " + stored.size() + " does not match declared size " + size);
         }
-        if (!hash.equalsIgnoreCase(stored.sha256Hex())) {
+        // S3 records the checksum it enforced on upload. A store that does not report one is verified
+        // by reading the object back (a chunk is at most the maximum chunk size).
+        String actualHash = stored.sha256Hex() != null ? stored.sha256Hex() : hashStoredChunk(hash);
+        if (!hash.equalsIgnoreCase(actualHash)) {
             log.error("CHUNK_CHECKSUM_MISMATCH: sessionId={}, chunkIndex={}, hash={}, stored={}",
-                    sessionId, chunkIndex, hash, stored.sha256Hex());
+                    sessionId, chunkIndex, hash, actualHash);
             throw new IllegalArgumentException("Stored chunk checksum does not match " + hash);
         }
 
@@ -262,6 +265,20 @@ public class UploadService {
             sessionChunkRepository.save(sc);
             log.debug("UPLOAD_CHUNK_ACCEPTED: sessionId={}, chunkIndex={}, hash={}", sessionId, chunkIndex, hash);
         });
+    }
+
+    private String hashStoredChunk(String hash) {
+        try (InputStream in = objectStore.read(hash)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                digest.update(buf, 0, n);
+            }
+            return java.util.HexFormat.of().formatHex(digest.digest());
+        } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Could not verify stored chunk " + hash, e);
+        }
     }
 
     private UploadSession loadActiveSessionForUpdate(Long userId, Long sessionId) {

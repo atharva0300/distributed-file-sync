@@ -26,6 +26,12 @@ public class InMemoryChunkObjectStore implements ChunkObjectStore {
 
     private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
     private final AtomicInteger reads = new AtomicInteger();
+    private volatile boolean reportChecksums = true;
+
+    /** Simulates a store that does not report the checksum it enforced (the service then reads the object back). */
+    public void setReportChecksums(boolean report) {
+        this.reportChecksums = report;
+    }
 
     @Override
     public String keyFor(String hash) {
@@ -59,7 +65,8 @@ public class InMemoryChunkObjectStore implements ChunkObjectStore {
     @Override
     public Optional<StoredObject> head(String hash) {
         byte[] d = objects.get(hash);
-        return d == null ? Optional.empty() : Optional.of(new StoredObject(d.length, HashUtil.sha256Hex(d)));
+        return d == null ? Optional.empty()
+                : Optional.of(new StoredObject(d.length, reportChecksums ? HashUtil.sha256Hex(d) : null));
     }
 
     @Override
@@ -86,5 +93,6 @@ public class InMemoryChunkObjectStore implements ChunkObjectStore {
     public void clear() {
         objects.clear();
         reads.set(0);
+        reportChecksums = true;
     }
 }

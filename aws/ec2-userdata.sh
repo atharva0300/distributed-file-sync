@@ -2,7 +2,7 @@
 # ==============================================================================
 # Distributed File Sync - EC2 Bootstrap & Zero-Downtime Installation Script
 # Target OS: Amazon Linux 2023 / Ubuntu 22.04 LTS
-# Microservices: 1) storage-service (:8081), 2) file-sync-service (:8080)
+# Services: 1) file-sync-service = API (:8080), 2) sync-worker-service = background worker (:8081, local only)
 # ==============================================================================
 set -e
 
@@ -46,36 +46,13 @@ mkdir -p /var/log/filesync
 # Set permissions
 chown -R filesync:filesync /var/www/filesync /var/log/filesync
 
-echo "=== [3/6] Setting Up Systemd Services for Two Spring Boot Services ==="
+echo "=== [3/6] Setting Up Systemd Services for the API and Worker Services ==="
 
-# 1. Storage Service (:8081)
-cat << 'SERVICE_EOF' > /etc/systemd/system/storage-service.service
-[Unit]
-Description=Distributed File Sync Storage Service (CAS & S3)
-After=network.target
-
-[Service]
-Type=simple
-User=filesync
-Group=filesync
-WorkingDirectory=/var/www/filesync
-EnvironmentFile=/var/www/filesync/.env
-ExecStart=/usr/bin/java -Xmx200m -XX:+UseG1GC -Dserver.port=8081 -jar /var/www/filesync/storage-service/target/storage-service-1.0.0.jar
-Restart=always
-RestartSec=10
-StandardOutput=append:/var/log/filesync/storage-service.log
-StandardError=append:/var/log/filesync/storage-service-error.log
-
-[Install]
-WantedBy=multi-user.target
-SERVICE_EOF
-
-# 2. File/Sync Service (:8080)
+# 1. API service (:8080): auth, metadata, presigned URL issuance, SSE
 cat << 'SERVICE_EOF' > /etc/systemd/system/filesync.service
 [Unit]
-Description=Distributed File Sync File/Sync Service (Metadata & Sync)
-After=network.target storage-service.service
-Requires=storage-service.service
+Description=Distributed File Sync API Service (auth, metadata, presigned URLs, SSE)
+After=network.target
 
 [Service]
 Type=simple
@@ -93,8 +70,31 @@ StandardError=append:/var/log/filesync/file-sync-service-error.log
 WantedBy=multi-user.target
 SERVICE_EOF
 
+# 2. Worker service (:8081, not exposed): sync queue, upload verification/commit, GC, recovery.
+# The API owns database migrations, so start it first.
+cat << 'SERVICE_EOF' > /etc/systemd/system/filesync-worker.service
+[Unit]
+Description=Distributed File Sync Worker Service (sync queue, verification, garbage collection)
+After=network.target filesync.service
+
+[Service]
+Type=simple
+User=filesync
+Group=filesync
+WorkingDirectory=/var/www/filesync
+EnvironmentFile=/var/www/filesync/.env
+ExecStart=/usr/bin/java -Xmx200m -XX:+UseG1GC -Dserver.port=8081 -jar /var/www/filesync/sync-worker-service/target/sync-worker-service-1.0.0.jar
+Restart=always
+RestartSec=10
+StandardOutput=append:/var/log/filesync/sync-worker-service.log
+StandardError=append:/var/log/filesync/sync-worker-service-error.log
+
+[Install]
+WantedBy=multi-user.target
+SERVICE_EOF
+
 systemctl daemon-reload
-systemctl enable storage-service filesync
+systemctl enable filesync filesync-worker
 
 echo "=== [4/6] Configuring Nginx Reverse Proxy ==="
 # Remove default nginx welcome page and configurations
@@ -102,7 +102,7 @@ rm -f /etc/nginx/conf.d/default.conf 2>/dev/null || true
 rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
 rm -f /etc/nginx/default.d/*.conf 2>/dev/null || true
 
-# Configure Nginx reverse proxy (Port 80 -> File/Sync Service :8080; Storage Service :8081 is internal only)
+# Configure Nginx reverse proxy (Port 80 -> API service :8080; the worker :8081 is internal only)
 cat << 'NGINX_EOF' > /etc/nginx/conf.d/filesync.conf
 server {
     # HTTP redirect to HTTPS
@@ -116,7 +116,8 @@ server {
     # ssl_certificate /etc/letsencrypt/live/yourdomain/fullchain.pem; # managed by Certbot
     # ssl_certificate_key /etc/letsencrypt/live/yourdomain/privkey.pem; # managed by Certbot
 
-    client_max_body_size 110M;
+    # Chunk bytes go straight to S3, so only small JSON bodies reach the API.
+    client_max_body_size 1M;
 
     root /var/www/filesync/frontend/dist;
     index index.html;
@@ -168,8 +169,8 @@ systemctl enable nginx
 echo "=== [5/6] Bootstrap Completed! ==="
 echo "To deploy code:"
 echo "  1. Copy project files into /var/www/filesync"
-echo "  2. Populate /var/www/filesync/.env with RDS credentials, S3 bucket name, and STORAGE_SERVICE_URL=http://localhost:8081"
+echo "  2. Populate /var/www/filesync/.env with RDS credentials, S3 bucket name, INTERNAL_API_KEY and API_SERVICE_URL=http://localhost:8080"
 echo "  3. Build frontend: cd /var/www/filesync/frontend && npm install && npm run build"
 echo "  4. Build backend:  cd /var/www/filesync && ./mvnw clean package -DskipTests"
-echo "  5. Start services: systemctl restart storage-service filesync && systemctl enable storage-service filesync"
+echo "  5. Start services: systemctl restart filesync filesync-worker"
 echo "  6. Enable HTTPS:   Run 'sudo certbot --nginx' and follow the prompts"

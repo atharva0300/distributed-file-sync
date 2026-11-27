@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Helper Script: Deploy Application to EC2 Instance (Two-Service Architecture)
+# Helper Script: Deploy Application to EC2 Instance (API + worker services)
 # Usage: ./aws/deploy.sh <EC2_PUBLIC_IP> <PATH_TO_PEM_KEY>
 # ==============================================================================
 set -e
@@ -20,9 +20,9 @@ echo "==> Testing SSH connection to $SSH_USER@$EC2_IP..."
 ssh -o StrictHostKeyChecking=no -i "$KEY_PATH" "$SSH_USER@$EC2_IP" "echo 'SSH Connection verified!'"
 
 echo "==> Synchronizing project files to /var/www/filesync..."
-rsync -avz --exclude '.git' --exclude 'target' --exclude '*/target' --exclude 'node_modules' --exclude 'frontend/node_modules' --exclude '/storage' --exclude 'explanations' --exclude '.env' --exclude '*/.env' -e "ssh -i $KEY_PATH" ./ "$SSH_USER@$EC2_IP:/tmp/filesync-source"
+rsync -avz --exclude '.git' --exclude 'target' --exclude '*/target' --exclude 'node_modules' --exclude 'frontend/node_modules' --exclude 'explanations' --exclude '.env' --exclude '*/.env' -e "ssh -i $KEY_PATH" ./ "$SSH_USER@$EC2_IP:/tmp/filesync-source"
 
-echo "==> Building and deploying both services on EC2..."
+echo "==> Building and deploying all services on EC2..."
 ssh -t -i "$KEY_PATH" "$SSH_USER@$EC2_IP" << 'REMOTE_COMMANDS'
 sudo rsync -av --delete --exclude '.env' --exclude '*/.env' /tmp/filesync-source/ /var/www/filesync/
 cd /var/www/filesync/frontend
@@ -30,10 +30,11 @@ npm install
 npm run build
 cd /var/www/filesync
 ./mvnw clean package -DskipTests
-sudo systemctl enable storage-service filesync
-sudo systemctl restart storage-service filesync
+sudo systemctl enable filesync filesync-worker
+sudo systemctl restart filesync
+sudo systemctl restart filesync-worker
 sudo systemctl restart nginx
-echo "==> Deployment Complete! Check status with: sudo systemctl status storage-service filesync"
+echo "==> Deployment Complete! Check status with: sudo systemctl status filesync filesync-worker"
 echo "==> Note: If you want to configure HTTPS, SSH into the instance and run: sudo certbot --nginx"
 REMOTE_COMMANDS
 

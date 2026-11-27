@@ -18,8 +18,6 @@ app:
   jwt:
     secret: test-secret-key-at-least-256-bits-long-for-hmac-sha256
     expiration-ms: 3600000
-  storage-service:
-    url: http://localhost:8081
   internal:
     api-key: test-internal-key
   sync:

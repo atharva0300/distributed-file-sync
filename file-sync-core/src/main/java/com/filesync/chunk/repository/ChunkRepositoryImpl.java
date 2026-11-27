@@ -13,7 +13,7 @@ public class ChunkRepositoryImpl implements ChunkRepositoryCustom {
 
     /**
      * Deduplication: the unique constraint on {@code hash} guarantees one row per content hash.
-     * After this call the caller stores the bytes in storage-service and then moves the row
+     * After this call the caller uploads the bytes to S3 (via a presigned URL) and then moves the row
      * STAGING -> ACTIVE in the same transaction that creates the session reference. A crash in
      * between leaves a STAGING row that the staging GC removes after its grace period.
      */
