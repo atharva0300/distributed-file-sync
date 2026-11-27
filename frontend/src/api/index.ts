@@ -1,4 +1,5 @@
 import api from './client';
+import type { UploadTarget } from '../lib/s3';
 import type {
   ApiResponse, AuthResponse, DeviceResponse, FileResponse,
   SyncOperationResponse, DeltaResponse
@@ -41,18 +42,15 @@ export const uploadApi = {
     }
     return api.post<ApiResponse<{ sessionId: number, chunkSize: number }>>(`/upload/init?${params.toString()}`);
   },
-  // Single upload-chunk transport: binary chunk data, hash-verified server-side
-  // (file-sync-service re-hashes, then relays to storage-service which re-hashes
-  // again before persisting). There is deliberately no second, unverified path.
-  uploadChunk: (sessionId: number, chunkIndex: number, clientHash: string, data: Blob) => {
-    const formData = new FormData();
-    formData.append('data', data);
-    return api.post<ApiResponse<void>>(
-      `/upload/${sessionId}/chunks/${chunkIndex}?clientHash=${encodeURIComponent(clientHash)}`,
-      formData,
-      { headers: { 'Content-Type': 'multipart/form-data' } }
-    );
-  },
+  // Chunk bytes never go through the API. presignChunk registers the chunk and returns a presigned
+  // S3 PUT (or says the chunk is already stored); the client PUTs to S3 directly (lib/s3.ts) and then
+  // calls confirmChunk, where the server verifies the stored object's size and SHA-256 before use.
+  presignChunk: (sessionId: number, chunkIndex: number, clientHash: string, size: number) =>
+    api.post<ApiResponse<UploadTarget>>(
+      `/upload/${sessionId}/chunks/${chunkIndex}/presign?clientHash=${encodeURIComponent(clientHash)}&size=${size}`),
+  confirmChunk: (sessionId: number, chunkIndex: number, clientHash: string, size: number) =>
+    api.post<ApiResponse<void>>(
+      `/upload/${sessionId}/chunks/${chunkIndex}/confirm?clientHash=${encodeURIComponent(clientHash)}&size=${size}`),
   // Links an index to a chunk the server already has (dedup / unchanged-from-previous-version),
   // without re-sending bytes. The server verifies the chunk actually exists and is ACTIVE —
   // it never trusts a bare client-asserted hash/size.

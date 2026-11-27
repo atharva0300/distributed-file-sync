@@ -3,6 +3,7 @@ import { filesApi, uploadApi, syncApi, devicesApi } from '../api';
 import { scanInWorker } from '../lib/scanInWorker';
 import { withRetry } from '../lib/retry';
 import { downloadFile as streamDownload } from '../lib/download';
+import { putChunk } from '../lib/s3';
 import type { FileResponse } from '../types';
 
 // ── Stable UUID generator ─────────────────────────────────────────────────────
@@ -142,7 +143,12 @@ export default function Files() {
             const c = uploadQueue.shift();
             if (!c) break;
             const chunkBlob = file.slice(c.offset, c.offset + c.chunkSize);
-            await withRetry(() => uploadApi.uploadChunk(sessionId, c.chunkIndex, c.chunkHash, chunkBlob));
+            const target = (await withRetry(() =>
+              uploadApi.presignChunk(sessionId, c.chunkIndex, c.chunkHash, c.chunkSize))).data.data;
+            if (!target.alreadyStored) {
+              await withRetry(() => putChunk(target, chunkBlob));
+              await withRetry(() => uploadApi.confirmChunk(sessionId, c.chunkIndex, c.chunkHash, c.chunkSize));
+            }
             uploadedCount++;
             setUploadProgress(15 + Math.round((uploadedCount / toUpload.length) * 75));
           }
