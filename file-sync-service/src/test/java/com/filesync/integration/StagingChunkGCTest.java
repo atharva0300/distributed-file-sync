@@ -4,19 +4,15 @@ import com.filesync.chunk.entity.Chunk;
 import com.filesync.chunk.entity.ChunkStatus;
 import com.filesync.chunk.repository.ChunkRepository;
 import com.filesync.chunk.service.OrphanChunkCleanupService;
-import com.filesync.client.StorageServiceClient;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -24,7 +20,6 @@ public class StagingChunkGCTest {
 
     @Autowired private ChunkRepository chunkRepository;
     @Autowired private OrphanChunkCleanupService orphanChunkCleanupService;
-    @MockBean private StorageServiceClient storageServiceClient;
 
     @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
@@ -47,9 +42,6 @@ public class StagingChunkGCTest {
             java.sql.Timestamp.valueOf(LocalDateTime.now().minusHours(25)), "staleStagingHash");
         jdbcTemplate.update("UPDATE chunks SET updated_at = ? WHERE hash = ?", 
             java.sql.Timestamp.valueOf(LocalDateTime.now().minusMinutes(30)), "recentStagingHash");
-
-        // 4. Mock storage delete (though STAGING chunks might not exist on storage, service attempts deletion)
-        Mockito.doNothing().when(storageServiceClient).deleteChunk(any());
 
         // 4. Run GC
         orphanChunkCleanupService.cleanupStaleStagingChunks();

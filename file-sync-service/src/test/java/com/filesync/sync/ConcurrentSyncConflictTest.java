@@ -1,6 +1,5 @@
 package com.filesync.sync;
 
-import static com.filesync.testsupport.UploadTestSupport.uploadSingleChunk;
 
 import com.filesync.auth.dto.RegisterRequest;
 import com.filesync.auth.service.AuthService;
@@ -50,8 +49,8 @@ class ConcurrentSyncConflictTest {
     @Autowired SyncWorker syncWorker;
     @Autowired SyncOperationRepository operationRepository;
     @Autowired FileRepository fileRepository;
-    @org.springframework.boot.test.mock.mockito.MockBean
-    private com.filesync.client.StorageServiceClient storageClient;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     private Long userId;
     private Long laptopId;
@@ -74,26 +73,6 @@ class ConcurrentSyncConflictTest {
                 new CreateDeviceRequest("Desktop", DeviceType.DESKTOP));
         desktopId = desktop.id();
 
-        // Track actual chunk data by hash so readChunk returns content-matched data
-        java.util.Map<String, byte[]> storedChunks = new java.util.concurrent.ConcurrentHashMap<>();
-
-        org.mockito.Mockito.when(storageClient.storeChunk(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
-                .thenAnswer(invocation -> {
-                    String hash = invocation.getArgument(0);
-                    byte[] data = invocation.getArgument(1);
-                    storedChunks.put(hash, data);
-                    return new com.filesync.client.dto.ChunkStorageResponse(hash, "chunks/" + hash.substring(0, 2) + "/" + hash, false, (long) data.length);
-                });
-
-        org.mockito.Mockito.when(storageClient.readChunk(org.mockito.ArgumentMatchers.any()))
-                .thenAnswer(invocation -> {
-                    String hash = invocation.getArgument(0);
-                    byte[] data = storedChunks.getOrDefault(hash, new byte[0]);
-                    System.out.println("DEBUG: readChunk requested hash=" + hash + ", found data length=" + data.length);
-                    return new java.io.ByteArrayInputStream(data);
-                });
-
-        org.mockito.Mockito.doNothing().when(storageClient).deleteChunk(org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -108,7 +87,7 @@ class ConcurrentSyncConflictTest {
         String chunkHash = HashUtil.sha256Hex(chunkData);
 
         Long laptopSessionId = uploadService.initUpload(userId, fileId, laptopId, null, (long) chunkData.length, chunkHash).sessionId();
-        uploadSingleChunk(uploadService, userId, fileId, laptopSessionId, null, chunkHash, chunkData);
+        chunkUploader.uploadSingleChunk(userId, fileId, laptopSessionId, null, chunkHash, chunkData);
         uploadService.completeUpload(userId, laptopSessionId, null);
 
         // Verify initial state: v1
@@ -123,7 +102,7 @@ class ConcurrentSyncConflictTest {
         // Desktop creates an upload session (at this point, server is still at v1)
         Long desktopSessionId = uploadService.initUpload(userId, fileId, desktopId, 1,
                 (long) desktopEditData.length, desktopHash).sessionId();
-        uploadSingleChunk(uploadService, userId, fileId, desktopSessionId, 1, desktopHash, desktopEditData);
+        chunkUploader.uploadSingleChunk(userId, fileId, desktopSessionId, 1, desktopHash, desktopEditData);
         // Desktop goes offline — does NOT complete the session yet
 
         // 3. Laptop reconnects first and advances file to v2 (server is now at v2)

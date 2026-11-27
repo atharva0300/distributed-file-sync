@@ -1,8 +1,6 @@
 package com.filesync.integration;
 
 import com.filesync.chunk.repository.ChunkRepository;
-import com.filesync.client.StorageServiceClient;
-import com.filesync.client.dto.ChunkStorageResponse;
 import com.filesync.common.util.HashUtil;
 import com.filesync.device.entity.Device;
 import com.filesync.device.repository.DeviceRepository;
@@ -35,7 +33,8 @@ public class ConcurrentChunkUploadTest {
     @Autowired private FileRepository fileRepository;
     @Autowired private UploadService uploadService;
     @Autowired private ChunkRepository chunkRepository;
-    @MockBean private StorageServiceClient storageServiceClient;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     @Test
     public void testConcurrentUploadSameChunk() throws Exception {
@@ -51,8 +50,6 @@ public class ConcurrentChunkUploadTest {
         byte[] data = new byte[1024];
         String realHash = HashUtil.sha256Hex(data);
 
-        Mockito.when(storageServiceClient.storeChunk(any(), any()))
-                .thenReturn(new ChunkStorageResponse(realHash, "s3://fake-key/" + realHash, false, (long) data.length));
 
         // Create separate upload sessions for the threads to avoid session lock contention,
         // we are testing CHUNK deduplication.
@@ -73,7 +70,7 @@ public class ConcurrentChunkUploadTest {
             executor.submit(() -> {
                 try {
                     startLatch.await();
-                    uploadService.uploadChunk(user.getId(), sessionId, 0, realHash, data);
+                    chunkUploader.uploadChunk(user.getId(), sessionId, 0, realHash, data);
                     successCount.incrementAndGet();
                 } catch (Exception e) {
                     failureCount.incrementAndGet();

@@ -3,7 +3,7 @@ package com.filesync.chunk.service;
 import com.filesync.chunk.entity.Chunk;
 import com.filesync.chunk.entity.ChunkStatus;
 import com.filesync.chunk.repository.ChunkRepository;
-import com.filesync.client.StorageServiceClient;
+import com.filesync.storage.ChunkObjectStore;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -34,7 +34,7 @@ import java.util.List;
 public class OrphanChunkCleanupService {
 
     private final ChunkRepository chunkRepository;
-    private final StorageServiceClient storageClient;
+    private final ChunkObjectStore objectStore;
     private final TransactionTemplate transactionTemplate;
 
     @Value("${app.sync.gc.batch-size:500}")
@@ -120,7 +120,7 @@ public class OrphanChunkCleanupService {
         }
 
         try {
-            storageClient.deleteChunk(hash);
+            objectStore.delete(hash);
         } catch (Exception e) {
             // Stay DELETING; recoverStuckDeletingChunks retries. Never revert to ACTIVE: the bytes may be gone.
             log.error("GC_PHYSICAL_DELETE_FAILED: chunkId={}, hash={} (left DELETING for retry)", chunkId, hash, e);
@@ -140,7 +140,7 @@ public class OrphanChunkCleanupService {
                 // Should be impossible (see class javadoc). Only trust the chunk again if its bytes still exist.
                 boolean bytesExist;
                 try {
-                    bytesExist = storageClient.chunkExists(c.getHash());
+                    bytesExist = objectStore.head(c.getHash()).isPresent();
                 } catch (Exception e) {
                     log.error("GC_DELETING_RECOVERY_STORAGE_UNREACHABLE: chunkId={}", chunkId, e);
                     return null;
@@ -160,7 +160,7 @@ public class OrphanChunkCleanupService {
             return;
         }
         try {
-            storageClient.deleteChunk(hash); // idempotent
+            objectStore.delete(hash); // idempotent
         } catch (Exception e) {
             log.warn("GC_DELETING_RECOVERY_STORAGE_ERROR: chunkId={}, will retry", chunkId, e);
             return;

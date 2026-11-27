@@ -8,7 +8,6 @@ import com.filesync.chunk.entity.ChunkStatus;
 import com.filesync.chunk.repository.ChunkRepository;
 import com.filesync.chunk.service.ChunkReferenceGuard;
 import com.filesync.chunk.service.OrphanChunkCleanupService;
-import com.filesync.client.StorageServiceClient;
 import com.filesync.common.exception.ConflictException;
 import com.filesync.device.entity.Device;
 import com.filesync.device.entity.DeviceType;
@@ -51,7 +50,7 @@ class ChunkGcReferenceRaceTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager em;
 
-    @MockBean StorageServiceClient storage;
+    @MockBean com.filesync.storage.ChunkObjectStore storage;
 
     private Chunk oldActiveChunk(ChunkStatus status) {
         String hash = String.format("%064x", UUID.randomUUID().getMostSignificantBits() & Long.MAX_VALUE);
@@ -111,14 +110,14 @@ class ChunkGcReferenceRaceTest {
 
         Chunk after = chunkRepository.findById(chunk.getId()).orElseThrow();
         assertEquals(ChunkStatus.ACTIVE, after.getStatus());
-        verify(storage, never()).deleteChunk(chunk.getHash());
+        verify(storage, never()).delete(chunk.getHash());
     }
 
     @Test
     void referenceCreationRefusesAChunkThatGcAlreadyMarkedDeleting() {
         Chunk chunk = oldActiveChunk(ChunkStatus.ACTIVE);
         gc.cleanupOrphanChunks(); // no references: collected (storage mock deletes silently)
-        verify(storage).deleteChunk(chunk.getHash());
+        verify(storage).delete(chunk.getHash());
 
         // Row is gone: reference creation must fail rather than create a dangling reference.
         assertThrows(ConflictException.class,
@@ -128,7 +127,7 @@ class ChunkGcReferenceRaceTest {
     @Test
     void failedPhysicalDeleteLeavesChunkDeletingNeverActive() {
         Chunk chunk = oldActiveChunk(ChunkStatus.ACTIVE);
-        doThrow(new RuntimeException("storage down")).when(storage).deleteChunk(chunk.getHash());
+        doThrow(new RuntimeException("storage down")).when(storage).delete(chunk.getHash());
 
         gc.cleanupOrphanChunks();
 
@@ -140,7 +139,7 @@ class ChunkGcReferenceRaceTest {
     @Test
     void stuckDeletingChunkIsFinishedByRecovery() {
         Chunk chunk = oldActiveChunk(ChunkStatus.ACTIVE);
-        doThrow(new RuntimeException("storage down")).doNothing().when(storage).deleteChunk(chunk.getHash());
+        doThrow(new RuntimeException("storage down")).doNothing().when(storage).delete(chunk.getHash());
         gc.cleanupOrphanChunks();
         tx.executeWithoutResult(s -> em.createNativeQuery(
                 "UPDATE chunks SET deleting_at = NOW() - INTERVAL '2 hours' WHERE id = :id")
@@ -159,7 +158,7 @@ class ChunkGcReferenceRaceTest {
         gc.cleanupStaleStagingChunks();
 
         assertEquals(ChunkStatus.STAGING, chunkRepository.findById(staging.getId()).orElseThrow().getStatus());
-        verify(storage, never()).deleteChunk(anyString());
+        verify(storage, never()).delete(anyString());
     }
 
     @Test
@@ -168,7 +167,7 @@ class ChunkGcReferenceRaceTest {
 
         gc.cleanupStaleStagingChunks();
 
-        verify(storage).deleteChunk(staging.getHash());
+        verify(storage).delete(staging.getHash());
         assertTrue(chunkRepository.findById(staging.getId()).isEmpty());
     }
 }

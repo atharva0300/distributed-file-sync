@@ -3,8 +3,6 @@ package com.filesync.upload;
 import com.filesync.FileSyncApplication;
 import com.filesync.auth.entity.User;
 import com.filesync.auth.repository.UserRepository;
-import com.filesync.client.StorageServiceClient;
-import com.filesync.client.dto.ChunkStorageResponse;
 import com.filesync.common.util.HashUtil;
 import com.filesync.device.entity.Device;
 import com.filesync.device.entity.DeviceType;
@@ -23,7 +21,6 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.io.ByteArrayInputStream;
 import java.util.UUID;
 
-import static com.filesync.testsupport.UploadTestSupport.uploadSingleChunk;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -40,16 +37,14 @@ class FullHashVerificationTest {
     @Autowired UserRepository userRepository;
     @Autowired DeviceRepository deviceRepository;
     @Autowired FileRepository fileRepository;
-    @MockBean StorageServiceClient storage;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     private Long sessionWithWrongFileHash(User user, Device device, FileEntry file, byte[] data) {
         String chunkHash = HashUtil.sha256Hex(data);
-        when(storage.storeChunk(anyString(), any(byte[].class)))
-                .thenReturn(new ChunkStorageResponse(chunkHash, "chunks/x/" + chunkHash, false, (long) data.length));
-        when(storage.readChunk(chunkHash)).thenAnswer(i -> new ByteArrayInputStream(data));
         Long sessionId = uploadService.initUpload(user.getId(), file.getId(), device.getId(), 0,
                 (long) data.length, WRONG_FILE_HASH).sessionId();
-        uploadSingleChunk(uploadService, user.getId(), file.getId(), sessionId, 0, chunkHash, data);
+        chunkUploader.uploadSingleChunk(user.getId(), file.getId(), sessionId, 0, chunkHash, data);
         return sessionId;
     }
 
@@ -81,9 +76,10 @@ class FullHashVerificationTest {
         byte[] data = "content larger than the 4 byte threshold".getBytes();
         Long session = sessionWithWrongFileHash((User) x[0], (Device) x[1], (FileEntry) x[2], data);
 
+        int readsBefore = store.readCount();
         assertDoesNotThrow(() -> uploadService.completeUpload(((User) x[0]).getId(), session, null));
 
-        verify(storage, never()).readChunk(anyString());
+        assertEquals(readsBefore, store.readCount(), "chunks must not be re-read above the threshold");
         assertEquals(1, fileRepository.findById(((FileEntry) x[2]).getId()).orElseThrow().getCurrentVersion());
     }
 }

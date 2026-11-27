@@ -1,6 +1,5 @@
 package com.filesync.integration;
 
-import com.filesync.client.StorageServiceClient;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.repository.FileRepository;
 import com.filesync.file.service.FileService;
@@ -27,7 +26,8 @@ public class ZeroByteFileTest {
     @Autowired private FileRepository fileRepository;
     @Autowired private UploadService uploadService;
     @Autowired private FileService fileService;
-    @MockBean private StorageServiceClient storageServiceClient;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     @Test
     public void testZeroByteFileLifecycle() throws Exception {

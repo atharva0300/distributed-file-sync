@@ -7,7 +7,6 @@ import com.filesync.chunk.entity.Chunk;
 import com.filesync.chunk.entity.ChunkStatus;
 import com.filesync.chunk.repository.ChunkRepository;
 import com.filesync.chunk.service.OrphanChunkCleanupService;
-import com.filesync.client.dto.ChunkStorageResponse;
 import com.filesync.device.entity.Device;
 import com.filesync.device.repository.DeviceRepository;
 import com.filesync.file.entity.FileEntry;
@@ -37,8 +36,8 @@ public class GarbageCollectionRaceTest {
     @Autowired private FileRepository fileRepository;
     @Autowired private ChunkRepository chunkRepository;
 
-    @MockBean
-    private com.filesync.client.StorageServiceClient storageServiceClient;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     @Test
     public void testGcVsUploadCompletionRace() throws Exception {
@@ -49,14 +48,10 @@ public class GarbageCollectionRaceTest {
         byte[] data = new byte[1024];
         String realHash = com.filesync.common.util.HashUtil.sha256Hex(data);
 
-        org.mockito.Mockito.when(storageServiceClient.storeChunk(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
-                .thenReturn(new ChunkStorageResponse(realHash, "s3://fake-key/" + realHash, false, (long) data.length));
         
-        org.mockito.Mockito.when(storageServiceClient.readChunk(realHash))
-                .thenAnswer(inv -> new java.io.ByteArrayInputStream(data));
 
         final Long sessionId = uploadService.initUpload(user.getId(), file.getId(), device.getId(), 0, 1024L, realHash).sessionId();
-        uploadService.uploadChunk(user.getId(), sessionId, 0, realHash, data);
+        chunkUploader.uploadChunk(user.getId(), sessionId, 0, realHash, data);
 
         // At this point, the chunk is ACTIVE and unreferenced by any FileVersion, making it a candidate for GC!
         // We will run GC and CompleteUpload concurrently.

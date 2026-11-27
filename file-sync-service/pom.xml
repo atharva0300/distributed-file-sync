@@ -81,6 +81,12 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- AWS S3 SDK (presigned URLs, HEAD verification, GC) -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+        </dependency>
+
         <!-- Lombok -->
         <dependency>
             <groupId>org.projectlombok</groupId>

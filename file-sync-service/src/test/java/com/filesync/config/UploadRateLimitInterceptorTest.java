@@ -38,10 +38,10 @@ class UploadRateLimitInterceptorTest {
 
     @Test
     void classifiesRequests() {
-        assertEquals(UploadRateLimitInterceptor.RequestClass.TRANSFER, UploadRateLimitInterceptor.classify("POST", "/api/upload/5/chunks/3"));
+        assertEquals(UploadRateLimitInterceptor.RequestClass.TRANSFER, UploadRateLimitInterceptor.classify("POST", "/api/upload/5/chunks/3/presign"));
         assertEquals(UploadRateLimitInterceptor.RequestClass.LINK, UploadRateLimitInterceptor.classify("POST", "/api/upload/5/chunks/3/link"));
         assertEquals(UploadRateLimitInterceptor.RequestClass.CONTROL, UploadRateLimitInterceptor.classify("POST", "/api/upload/init"));
-        assertEquals(UploadRateLimitInterceptor.RequestClass.CONTROL, UploadRateLimitInterceptor.classify("GET", "/api/upload/5/chunks/3"));
+        assertEquals(UploadRateLimitInterceptor.RequestClass.CONTROL, UploadRateLimitInterceptor.classify("GET", "/api/upload/5/chunks/3/presign"));
     }
 
     @Test
@@ -64,9 +64,9 @@ class UploadRateLimitInterceptorTest {
         assertEquals(200, call("POST", "/api/upload/init").getStatus());
         assertEquals(429, call("POST", "/api/upload/init").getStatus());
         // exhausted control budget does not throttle chunk transfers
-        assertEquals(200, call("POST", "/api/upload/9/chunks/0").getStatus());
-        assertEquals(200, call("POST", "/api/upload/9/chunks/1").getStatus());
-        assertEquals(429, call("POST", "/api/upload/9/chunks/2").getStatus());
+        assertEquals(200, call("POST", "/api/upload/9/chunks/0/presign").getStatus());
+        assertEquals(200, call("POST", "/api/upload/9/chunks/1/presign").getStatus());
+        assertEquals(429, call("POST", "/api/upload/9/chunks/2/presign").getStatus());
         // another user is unaffected
         login(2);
         assertEquals(200, call("POST", "/api/upload/init").getStatus());

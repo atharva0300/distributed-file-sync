@@ -1,12 +1,9 @@
 package com.filesync.upload;
 
-import static com.filesync.testsupport.UploadTestSupport.uploadSingleChunk;
 
 import com.filesync.auth.entity.User;
 import com.filesync.auth.repository.UserRepository;
 import com.filesync.chunk.repository.ChunkRepository;
-import com.filesync.client.StorageServiceClient;
-import com.filesync.client.dto.ChunkStorageResponse;
 import com.filesync.common.util.HashUtil;
 import com.filesync.device.entity.Device;
 import com.filesync.device.entity.DeviceType;
@@ -59,7 +56,8 @@ class UploadConcurrencyTest {
     @Autowired private ChunkRepository chunkRepository;
     @Autowired private UserRepository userRepository;
     @Autowired private DeviceRepository deviceRepository;
-    @MockBean private StorageServiceClient storageServiceClient;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     private Long userId;
     private Long deviceId;
@@ -82,17 +80,6 @@ class UploadConcurrencyTest {
         hash = HashUtil.sha256Hex(data);
 
         java.util.Map<String, byte[]> stored = new java.util.concurrent.ConcurrentHashMap<>();
-        Mockito.when(storageServiceClient.storeChunk(any(), any())).thenAnswer(inv -> {
-            String h = inv.getArgument(0);
-            byte[] d = inv.getArgument(1);
-            stored.put(h, d);
-            return new ChunkStorageResponse(h, "s3://test/" + h, false, (long) d.length);
-        });
-        Mockito.when(storageServiceClient.readChunk(any())).thenAnswer(inv -> {
-            String h = inv.getArgument(0);
-            return new java.io.ByteArrayInputStream(stored.getOrDefault(h, new byte[0]));
-        });
-        Mockito.doNothing().when(storageServiceClient).deleteChunk(any());
     }
 
     /**
@@ -102,7 +89,7 @@ class UploadConcurrencyTest {
     @Test
     void concurrentCompleteUpload_onlyOneVersionCreated() throws Exception {
         Long sessionId = uploadService.initUpload(userId, file.getId(), deviceId, 0, (long) data.length, hash).sessionId();
-        uploadSingleChunk(uploadService, userId, file.getId(), sessionId, 0, hash, data);
+        chunkUploader.uploadSingleChunk(userId, file.getId(), sessionId, 0, hash, data);
 
         int threads = 4;
         CountDownLatch start = new CountDownLatch(1);
@@ -157,13 +144,13 @@ class UploadConcurrencyTest {
 
         // Session A (Device 1 at v0)
         Long sessionA = uploadService.initUpload(userId, file.getId(), deviceId, 0, (long) data.length, hash).sessionId();
-        uploadSingleChunk(uploadService, userId, file.getId(), sessionA, 0, hash, data);
+        chunkUploader.uploadSingleChunk(userId, file.getId(), sessionA, 0, hash, data);
 
         // Session B (Device 2 at v0, same file)
         User user2 = userRepository.findById(userId).orElseThrow();
         Device device2 = deviceRepository.save(new Device(user2, "Device2", DeviceType.LAPTOP, "tok2-" + System.nanoTime()));
         Long sessionB = uploadService.initUpload(userId, file.getId(), device2.getId(), 0, (long) data2.length, hash2).sessionId();
-        uploadSingleChunk(uploadService, userId, file.getId(), sessionB, 0, hash2, data2);
+        chunkUploader.uploadSingleChunk(userId, file.getId(), sessionB, 0, hash2, data2);
 
         CountDownLatch start = new CountDownLatch(1);
         CountDownLatch done = new CountDownLatch(2);

@@ -5,8 +5,7 @@ import com.filesync.chunk.entity.ChunkStatus;
 import com.filesync.chunk.repository.ChunkRepository;
 import com.filesync.chunk.service.ChunkReferenceGuard;
 import com.filesync.chunking.ChunkingStrategyFactory;
-import com.filesync.client.StorageServiceClient;
-import com.filesync.client.dto.ChunkStorageResponse;
+import com.filesync.storage.ChunkObjectStore;
 import com.filesync.common.exception.NotFoundException;
 import com.filesync.common.exception.SyncConflictException;
 import com.filesync.common.util.HashUtil;
@@ -14,6 +13,7 @@ import com.filesync.device.entity.Device;
 import com.filesync.device.repository.DeviceRepository;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.repository.FileRepository;
+import com.filesync.upload.dto.ChunkUploadTarget;
 import com.filesync.upload.dto.UploadInitResponse;
 import com.filesync.upload.dto.DeltaRequest;
 import com.filesync.upload.entity.UploadSession;
@@ -58,7 +58,7 @@ public class UploadService {
     private final UploadSessionRepository sessionRepository;
     private final UploadSessionChunkRepository sessionChunkRepository;
     private final ChunkRepository chunkRepository;
-    private final StorageServiceClient storageClient;
+    private final ChunkObjectStore objectStore;
     private final FileRepository fileRepository;
     private final DeviceRepository deviceRepository;
     private final FileVersionRepository versionRepository;
@@ -80,6 +80,9 @@ public class UploadService {
      */
     @Value("${app.upload.full-hash-verify-max-bytes:67108864}") // Default 64 MiB
     private long fullHashVerifyMaxBytes;
+
+    @Value("${app.upload.presign-ttl-minutes:15}")
+    private long presignTtlMinutes;
 
     @Value("${app.upload.max-concurrent-sessions:5}")
     private int maxConcurrentSessions;
@@ -137,174 +140,160 @@ public class UploadService {
     }
 
     // ──────────────────────────────────────────────────────────────────────────
-    // uploadChunk
+    // presignChunk / confirmChunk — direct client-to-S3 transfer
     //
-    // STAGING Lifecycle (deduplication + orphan safety):
-    //   1. Validate session active + chunk index bounds + hash format (outside TX)
-    //   2. Verify SHA-256 of data (outside TX)
-    //   3. Insert chunk as STAGING (inside TX) — DB unique constraint ensures only one succeeds
-    //   4. Upload to storage-service (outside TX) — if this fails, chunk stays STAGING; GC cleans it
-    //   5. Transition STAGING→ACTIVE + create UploadSessionChunk (inside TX, same transaction)
+    // Chunk bytes never pass through the services. The flow per chunk is:
+    //   1. presignChunk: validate session + declared size, register the chunk as STAGING (the DB
+    //      unique constraint makes concurrent registrations safe) and return a presigned S3 PUT
+    //      that S3 only accepts if the body is exactly `size` bytes with SHA-256 == `hash`
+    //      (x-amz-checksum-sha256 is part of the signature).
+    //   2. The client PUTs the bytes straight to S3.
+    //   3. confirmChunk: HEAD the object and require matching size and SHA-256 BEFORE the chunk is
+    //      promoted STAGING→ACTIVE and mapped into the session. A chunk that was never confirmed
+    //      stays STAGING and is reclaimed by garbage collection.
     //
-    // Chunk size validation: each chunk must be in [minSize..maxSize] (the final chunk of
-    // the file may be smaller than minSize); total size is validated at completeUpload.
+    // Each chunk must be in [minSize..maxSize]; only the final chunk may be smaller than minSize.
+    // Total size is validated at completeUpload.
     // ──────────────────────────────────────────────────────────────────────────
 
-    public void uploadChunk(Long userId, Long sessionId, int chunkIndex, String clientHash, byte[] data) {
-        // ── Step 1: Quick validation outside transaction (no locks held) ────────
-        if (chunkIndex < 0) {
-            throw new IllegalArgumentException("chunkIndex must be >= 0");
-        }
-        if (clientHash == null || !clientHash.matches("[0-9a-f]{64}")) {
-            throw new IllegalArgumentException("chunkHash must be a 64-char lowercase SHA-256 hex string");
-        }
-        if (data == null) {
-            throw new IllegalArgumentException("Chunk data must not be null");
-        }
+    public ChunkUploadTarget presignChunk(Long userId, Long sessionId, int chunkIndex, String hash, long size) {
+        validateChunkArgs(chunkIndex, hash, size);
 
-        // ── Step 2: Verify session is active; read session metadata ──────────────
-        record SessionMeta(long chunkSize, String chunkingAlgorithm, Integer totalChunks,
-                           int expectedChunks, boolean isLastChunk) {}
-        final SessionMeta[] sessionMetaHolder = {null};
-
-        transactionTemplate.executeWithoutResult(status -> {
-            UploadSession s = sessionRepository.findByIdForUpdate(sessionId)
-                    .orElseThrow(() -> new NotFoundException("Session not found"));
-            if (!s.getFile().getUser().getId().equals(userId)) {
-                throw new com.filesync.common.exception.ForbiddenException("Unauthorized session access");
-            }
-            if (s.getStatus() != UploadSessionStatus.INITIATED && s.getStatus() != UploadSessionStatus.UPLOADING) {
-                throw new IllegalStateException("Session is not active: " + s.getStatus());
-            }
-            if (s.getExpiresAt().isBefore(LocalDateTime.now())) {
-                throw new IllegalStateException("Session is expired");
-            }
-
-            long expectedSize = s.getExpectedFileSize();
-            long sessionChunkSize = s.getChunkSize();
-
-            int expectedChunks;
-            boolean isLastChunk;
-
-            // For CDC sessions, total chunk count is known only after delta is computed.
-            // If totalChunks is set, use it for bounds checking; otherwise skip index bounds check.
+        boolean isLastChunk = transactionTemplate.execute(status -> {
+            UploadSession s = loadActiveSessionForUpdate(userId, sessionId);
             Integer totalChunks = s.getTotalChunks();
+            boolean last = false;
             if (totalChunks != null) {
-                if (expectedSize > 0 && chunkIndex >= totalChunks) {
+                if (s.getExpectedFileSize() > 0 && chunkIndex >= totalChunks) {
                     throw new IllegalArgumentException(
-                        "chunkIndex " + chunkIndex + " out of range: CDC session expects " + totalChunks + " chunks");
+                        "chunkIndex " + chunkIndex + " out of range: session expects " + totalChunks + " chunks");
                 }
-                expectedChunks = totalChunks;
-                isLastChunk = (chunkIndex == totalChunks - 1);
-            } else {
-                // Delta not yet computed — no bounds checking possible
-                expectedChunks = -1; // unknown
-                isLastChunk = false; // will be determined at completeUpload
+                last = (chunkIndex == totalChunks - 1);
             }
-            sessionMetaHolder[0] = new SessionMeta(sessionChunkSize, "CDC", totalChunks,
-                    expectedChunks, isLastChunk);
-
-            // Transition INITIATED → UPLOADING if needed
             if (s.getStatus() == UploadSessionStatus.INITIATED) {
                 s.setStatus(UploadSessionStatus.UPLOADING);
                 sessionRepository.save(s);
             }
+            return last;
         });
 
-        // ── Step 3: Validate chunk size at upload time ────────────────────────────
-        // For CDC sessions: chunk size must be in [minSize..maxSize], except the final
-        // chunk of the file, which is legitimately allowed to be smaller than minSize
-        // (the CDC algorithm forces a boundary at EOF regardless of accumulated size).
-        // Without this floor, a client (or attacker) could upload arbitrarily many
-        // 1-byte "chunks" with no server-side limit, defeating minSize-based boundary
-        // semantics entirely.
         int maxSize = chunkingStrategyFactory.getMaxSize();
         int minSize = chunkingStrategyFactory.getMinSize();
-        if (data.length > maxSize) {
+        if (size > maxSize) {
             throw new IllegalArgumentException(
-                "CDC chunk (index " + chunkIndex + ") size " + data.length
-                + " exceeds maximum chunk size " + maxSize);
+                "Chunk (index " + chunkIndex + ") size " + size + " exceeds maximum chunk size " + maxSize);
         }
-        if (data.length == 0) {
-            throw new IllegalArgumentException("Chunk data must not be empty");
-        }
-        boolean isLastChunk = sessionMetaHolder[0].isLastChunk();
-        if (data.length < minSize && !isLastChunk) {
+        if (size < minSize && !isLastChunk) {
             throw new IllegalArgumentException(
-                "CDC chunk (index " + chunkIndex + ") size " + data.length
+                "Chunk (index " + chunkIndex + ") size " + size
                 + " is below minimum chunk size " + minSize + " and is not the final chunk");
         }
 
-        // ── Step 4: Verify SHA-256 outside transaction ────────────────────────────
-        String serverHash = HashUtil.sha256Hex(data);
-        if (!serverHash.equalsIgnoreCase(clientHash)) {
-            throw new IllegalArgumentException("Chunk hash mismatch: client=" + clientHash + " server=" + serverHash);
+        transactionTemplate.executeWithoutResult(status ->
+                chunkRepository.insertAsStaging(hash, size, "staging/" + hash));
+        Chunk existing = chunkRepository.findByHash(hash)
+                .orElseThrow(() -> new IllegalStateException("Chunk not found after insert: " + hash));
+        if (existing.getSize() != size) {
+            throw new IllegalArgumentException(
+                "Chunk size mismatch: server has " + existing.getSize() + " but client declares " + size);
+        }
+        if (existing.getStatus() == ChunkStatus.DELETING) {
+            throw new com.filesync.common.exception.ConflictException(
+                "Chunk is being garbage collected. Please retry this chunk upload.");
+        }
+        if (existing.getStatus() == ChunkStatus.ACTIVE) {
+            // Already stored (deduplicated): no bytes need to move.
+            linkExistingChunk(userId, sessionId, chunkIndex, hash, size);
+            return ChunkUploadTarget.stored();
         }
 
-        // ── Step 5: Insert chunk as STAGING (inside short TX) ────────────────────
-        final String placeholderKey = "staging/" + serverHash;
-        transactionTemplate.executeWithoutResult(status -> {
-            chunkRepository.insertAsStaging(serverHash, (long) data.length, placeholderKey);
-        });
+        var presigned = objectStore.presignUpload(hash, size, presignTtl());
+        log.debug("CHUNK_PRESIGNED: sessionId={}, chunkIndex={}, hash={}, size={}", sessionId, chunkIndex, hash, size);
+        return new ChunkUploadTarget(false, presigned.url(), presigned.headers());
+    }
 
-        // ── Step 6: Physical storage OUTSIDE transaction ──────────────────────────
-        ChunkStorageResponse storageResponse;
-        try {
-            storageResponse = storageClient.storeChunk(serverHash, data);
-        } catch (Exception storageEx) {
-            log.error("CHUNK_STORAGE_FAILED: sessionId={}, chunkIndex={}, hash={}: {}",
-                    sessionId, chunkIndex, serverHash, storageEx.getMessage());
-            throw storageEx;
+    public void confirmChunk(Long userId, Long sessionId, int chunkIndex, String hash, long size) {
+        validateChunkArgs(chunkIndex, hash, size);
+
+        transactionTemplate.executeWithoutResult(status -> loadActiveSessionForUpdate(userId, sessionId));
+
+        var stored = objectStore.head(hash).orElseThrow(() ->
+                new IllegalArgumentException("Chunk " + hash + " has not been uploaded to storage"));
+        if (stored.size() != size) {
+            throw new IllegalArgumentException(
+                "Stored chunk size " + stored.size() + " does not match declared size " + size);
+        }
+        if (!hash.equalsIgnoreCase(stored.sha256Hex())) {
+            log.error("CHUNK_CHECKSUM_MISMATCH: sessionId={}, chunkIndex={}, hash={}, stored={}",
+                    sessionId, chunkIndex, hash, stored.sha256Hex());
+            throw new IllegalArgumentException("Stored chunk checksum does not match " + hash);
         }
 
-        // ── Step 7: Activate chunk + create UploadSessionChunk (single TX) ──────
+        final String storageKey = objectStore.keyFor(hash);
         transactionTemplate.executeWithoutResult(status -> {
-            Chunk chunk = chunkRepository.findByHashForUpdate(serverHash)
-                    .orElseThrow(() -> new IllegalStateException("Chunk not found after insert: " + serverHash));
-
+            Chunk chunk = chunkRepository.findByHashForUpdate(hash)
+                    .orElseThrow(() -> new IllegalStateException("Chunk was not presigned: " + hash));
+            if (chunk.getSize() != size) {
+                throw new IllegalStateException(
+                    "Chunk size mismatch: DB has " + chunk.getSize() + " but client declares " + size);
+            }
             if (chunk.getStatus() == ChunkStatus.STAGING) {
-                chunk.setStorageKey(storageResponse.storageKey());
+                chunk.setStorageKey(storageKey);
                 chunk.setStatus(ChunkStatus.ACTIVE);
                 chunkRepository.save(chunk);
-                log.debug("CHUNK_ACTIVATED: hash={}, storageKey={}", serverHash, storageResponse.storageKey());
-            } else if (chunk.getStatus() == ChunkStatus.ACTIVE) {
-                log.debug("CHUNK_DEDUPLICATED: hash={} already ACTIVE", serverHash);
+                log.debug("CHUNK_ACTIVATED: hash={}, storageKey={}", hash, storageKey);
             } else if (chunk.getStatus() == ChunkStatus.DELETING) {
                 throw new com.filesync.common.exception.ConflictException(
                     "Chunk is being garbage collected. Please retry this chunk upload.");
             }
 
-            if (chunk.getSize() != data.length) {
-                throw new IllegalStateException(
-                    "Chunk size mismatch: DB has " + chunk.getSize() + " but data is " + data.length);
-            }
-
-            UploadSession currentSession = sessionRepository.findByIdForUpdate(sessionId).orElseThrow();
-            if (currentSession.getStatus() != UploadSessionStatus.INITIATED
-                    && currentSession.getStatus() != UploadSessionStatus.UPLOADING) {
-                throw new IllegalStateException("Session is no longer active: " + currentSession.getStatus());
-            }
-
-            // Idempotent chunk mapping — same hash+index = OK; different hash for same index = conflict
-            Optional<UploadSessionChunk> existing = sessionChunkRepository
+            UploadSession currentSession = loadActiveSessionForUpdate(userId, sessionId);
+            Optional<UploadSessionChunk> mapped = sessionChunkRepository
                     .findByUploadSessionIdAndChunkIndex(sessionId, chunkIndex);
-            if (existing.isPresent()) {
-                UploadSessionChunk existingChunk = existing.get();
-                if (existingChunk.getChunk().getId().equals(chunk.getId())
-                        && existingChunk.getChunkSize() == data.length) {
-                    log.debug("UPLOAD_CHUNK_DUPLICATE_IDEMPOTENT: sessionId={}, chunkIndex={}", sessionId, chunkIndex);
-                    return;
+            if (mapped.isPresent()) {
+                UploadSessionChunk m = mapped.get();
+                if (m.getChunk().getId().equals(chunk.getId()) && m.getChunkSize() == size) {
+                    return; // idempotent retry
                 }
                 throw new com.filesync.common.exception.ConflictException(
                     "Chunk index " + chunkIndex + " already uploaded with different content");
             }
-
-            UploadSessionChunk sessionChunk = new UploadSessionChunk(currentSession, chunkIndex, chunk, (long) data.length);
-            sessionChunk.setStatus("UPLOADED");
-            sessionChunkRepository.save(sessionChunk);
-
-            log.debug("UPLOAD_CHUNK_ACCEPTED: sessionId={}, chunkIndex={}, hash={}", sessionId, chunkIndex, serverHash);
+            UploadSessionChunk sc = new UploadSessionChunk(currentSession, chunkIndex, chunk, size);
+            sc.setStatus("UPLOADED");
+            sessionChunkRepository.save(sc);
+            log.debug("UPLOAD_CHUNK_ACCEPTED: sessionId={}, chunkIndex={}, hash={}", sessionId, chunkIndex, hash);
         });
+    }
+
+    private UploadSession loadActiveSessionForUpdate(Long userId, Long sessionId) {
+        UploadSession s = sessionRepository.findByIdForUpdate(sessionId)
+                .orElseThrow(() -> new NotFoundException("Session not found"));
+        if (!s.getFile().getUser().getId().equals(userId)) {
+            throw new com.filesync.common.exception.ForbiddenException("Unauthorized session access");
+        }
+        if (s.getStatus() != UploadSessionStatus.INITIATED && s.getStatus() != UploadSessionStatus.UPLOADING) {
+            throw new IllegalStateException("Session is not active: " + s.getStatus());
+        }
+        if (s.getExpiresAt().isBefore(LocalDateTime.now())) {
+            throw new IllegalStateException("Session is expired");
+        }
+        return s;
+    }
+
+    private static void validateChunkArgs(int chunkIndex, String hash, long size) {
+        if (chunkIndex < 0) {
+            throw new IllegalArgumentException("chunkIndex must be >= 0");
+        }
+        if (hash == null || !hash.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("chunkHash must be a 64-char lowercase SHA-256 hex string");
+        }
+        if (size <= 0) {
+            throw new IllegalArgumentException("Chunk size must be > 0");
+        }
+    }
+
+    private java.time.Duration presignTtl() {
+        return java.time.Duration.ofMinutes(presignTtlMinutes);
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -475,7 +464,7 @@ public class UploadService {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long totalSize = 0;
                 for (ValidChunk vc : validatedChunks) {
-                    try (InputStream is = storageClient.readChunk(vc.chunkHash())) {
+                    try (InputStream is = objectStore.read(vc.chunkHash())) {
                         byte[] buffer = new byte[8192];
                         int read;
                         while ((read = is.read(buffer)) != -1) {

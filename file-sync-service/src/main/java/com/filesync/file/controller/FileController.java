@@ -5,22 +5,14 @@ import com.filesync.file.dto.*;
 import com.filesync.file.entity.FileEntry;
 import com.filesync.file.service.FileService;
 import com.filesync.security.UserPrincipal;
-import com.filesync.client.StorageServiceClient;
+import com.filesync.storage.ChunkObjectStore;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.core.io.InputStreamResource;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.util.Comparator;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 
 @RestController
@@ -29,7 +21,10 @@ import java.util.List;
 public class FileController {
 
     private final FileService fileService;
-    private final StorageServiceClient storageClient;
+    private final ChunkObjectStore objectStore;
+
+    @org.springframework.beans.factory.annotation.Value("${app.upload.presign-ttl-minutes:15}")
+    private long presignTtlMinutes;
 
     @PostMapping("/upload/init")
     public ResponseEntity<ApiResponse<FileResponse>> initUpload(
@@ -56,55 +51,22 @@ public class FileController {
     }
 
     /**
-     * Download a file by reconstructing it from its chunks in order.
-     *
-     * This demonstrates chunk reassembly: the server reads each chunk from
-     * content-addressable storage in chunk_index order and streams them
-     * sequentially to the client.
+     * Returns the download plan for a file: its chunks in order, each with a short-lived presigned
+     * S3 URL. The client fetches the chunks directly from S3, verifies each against its SHA-256 and
+     * concatenates them; file bytes never pass through this service.
      */
     @GetMapping("/{id}/download")
-    public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> downloadFile(
+    public ResponseEntity<ApiResponse<DownloadPlan>> downloadFile(
             @AuthenticationPrincipal UserPrincipal principal,
-            @PathVariable Long id) throws IOException {
-
+            @PathVariable Long id) {
         DownloadManifest manifest = fileService.getDownloadManifest(principal.getId(), id);
-
-        if (manifest.chunkHashes().isEmpty()) {
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION,
-                            "attachment; filename=\"" + manifest.fileName() + "\"")
-                    .header(HttpHeaders.CONTENT_LENGTH, "0")
-                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                    .body(outputStream -> {});
+        java.time.Duration ttl = java.time.Duration.ofMinutes(presignTtlMinutes);
+        List<DownloadPlan.Chunk> chunks = new java.util.ArrayList<>();
+        int index = 0;
+        for (DownloadManifest.ChunkInfo c : manifest.chunks()) {
+            chunks.add(new DownloadPlan.Chunk(index++, c.hash(), c.size(), objectStore.presignDownload(c.hash(), ttl)));
         }
-
-        org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody responseBody = outputStream -> {
-            for (String hash : manifest.chunkHashes()) {
-                try {
-                    java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-                    try (InputStream is = storageClient.readChunk(hash);
-                         java.security.DigestInputStream dis = new java.security.DigestInputStream(is, digest)) {
-                        
-                        dis.transferTo(outputStream);
-                        
-                        String calculatedHash = java.util.HexFormat.of().formatHex(digest.digest());
-                        
-                        if (!calculatedHash.equalsIgnoreCase(hash)) {
-                            throw new IOException("Data corruption detected: chunk hash mismatch. Expected: " + hash + ", Got: " + calculatedHash);
-                        }
-                    }
-                } catch (java.security.NoSuchAlgorithmException e) {
-                    throw new RuntimeException("SHA-256 algorithm not available", e);
-                }
-            }
-        };
-
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"" + manifest.fileName() + "\"")
-                .header(HttpHeaders.CONTENT_LENGTH,
-                        manifest.fileSize() != null ? String.valueOf(manifest.fileSize()) : "")
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .body(responseBody);
+        return ResponseEntity.ok(ApiResponse.success(
+                new DownloadPlan(manifest.fileName(), manifest.fileSize() == null ? 0L : manifest.fileSize(), chunks)));
     }
 }

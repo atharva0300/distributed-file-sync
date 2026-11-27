@@ -46,7 +46,8 @@ class SyncWorkerSchedulingTest {
     @Autowired com.filesync.upload.repository.UploadSessionRepository sessionRepository;
     @Autowired ThreadPoolTaskScheduler taskScheduler;
     @MockBean com.filesync.upload.service.UploadService uploadService;
-    @MockBean com.filesync.client.StorageServiceClient storage;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     @Test
     void workerConcurrencyIsBoundedAndSchedulerStaysFree() throws Exception {

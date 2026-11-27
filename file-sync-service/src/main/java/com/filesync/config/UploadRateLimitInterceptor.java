@@ -31,8 +31,8 @@ public class UploadRateLimitInterceptor implements HandlerInterceptor {
 
     enum RequestClass { TRANSFER, LINK, CONTROL }
 
-    private static final Pattern CHUNK_UPLOAD = Pattern.compile("^/api/upload/\\d+/chunks/\\d+$");
-    private static final Pattern CHUNK_LINK = Pattern.compile("^/api/upload/\\d+/chunks/\\d+/link$");
+    private static final Pattern CHUNK_UPLOAD = Pattern.compile("^/api/upload/\\d+/chunks/\\d+/presign$");
+    private static final Pattern CHUNK_LINK = Pattern.compile("^/api/upload/\\d+/chunks/\\d+/(link|confirm)$");
 
     private record Key(Long userId, RequestClass requestClass) {}
 

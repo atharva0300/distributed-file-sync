@@ -1,6 +1,5 @@
 package com.filesync.integration;
 
-import static com.filesync.testsupport.UploadTestSupport.uploadSingleChunk;
 
 import com.filesync.chunk.repository.ChunkRepository;
 import com.filesync.chunk.service.OrphanChunkCleanupService;
@@ -18,8 +17,6 @@ import com.filesync.auth.entity.User;
 import com.filesync.auth.repository.UserRepository;
 import com.filesync.version.repository.FileVersionRepository;
 import com.filesync.common.util.HashUtil;
-import com.filesync.client.StorageServiceClient;
-import com.filesync.client.dto.ChunkStorageResponse;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.mockito.Mockito;
 import static org.mockito.ArgumentMatchers.any;
@@ -49,7 +46,8 @@ public class EndToEndIntegrationTest {
     @Autowired private OrphanChunkCleanupService orphanChunkCleanupService;
     @Autowired private SyncWorker syncWorker;
     @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
-    @MockBean private StorageServiceClient storageServiceClient;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     /**
      * End-to-end test that exercises:
@@ -86,19 +84,15 @@ public class EndToEndIntegrationTest {
         byte[] data = new byte[1024];
         String realHash = HashUtil.sha256Hex(data);
 
-        Mockito.when(storageServiceClient.storeChunk(any(), any()))
-                .thenReturn(new ChunkStorageResponse(realHash, "s3://fake-key/" + realHash, false, (long) data.length));
-        Mockito.when(storageServiceClient.readChunk(any()))
-                .thenAnswer(invocation -> new java.io.ByteArrayInputStream(data));
 
         // 3. DeviceA creates upload session at v0 (new file)
         Long sessionIdA = uploadService.initUpload(user.getId(), file.getId(), deviceA.getId(), 0, 1024L, realHash).sessionId();
-        uploadSingleChunk(uploadService, user.getId(), file.getId(), sessionIdA, 0, realHash, data);
+        chunkUploader.uploadSingleChunk(user.getId(), file.getId(), sessionIdA, 0, realHash, data);
 
         // 4. DeviceB ALSO creates its own upload session at v0 (same starting point, file still at v0)
         //    DeviceB made its own edits but uses the same content for simplicity
         Long sessionIdB = uploadService.initUpload(user.getId(), file.getId(), deviceB.getId(), 0, 1024L, realHash).sessionId();
-        uploadSingleChunk(uploadService, user.getId(), file.getId(), sessionIdB, 0, realHash, data);
+        chunkUploader.uploadSingleChunk(user.getId(), file.getId(), sessionIdB, 0, realHash, data);
         // DeviceB goes offline → does NOT complete session yet
 
         // 5. DeviceA completes upload → file advances to v1
@@ -147,7 +141,6 @@ public class EndToEndIntegrationTest {
             java.sql.Timestamp.valueOf(LocalDateTime.now().minusHours(13)), "orphanHash");
 
         // Mock storage deletion for GC
-        Mockito.doNothing().when(storageServiceClient).deleteChunk(any());
 
         orphanChunkCleanupService.cleanupOrphanChunks();
 

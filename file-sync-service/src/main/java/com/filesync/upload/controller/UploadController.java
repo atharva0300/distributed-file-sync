@@ -31,18 +31,27 @@ public class UploadController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success(response));
     }
 
-    @PostMapping("/{sessionId}/chunks/{chunkIndex}")
-    public ResponseEntity<ApiResponse<Void>> uploadChunk(
+    /** Step 1 of a chunk upload: returns a presigned S3 PUT (or tells the client the chunk is already stored). */
+    @PostMapping("/{sessionId}/chunks/{chunkIndex}/presign")
+    public ResponseEntity<ApiResponse<com.filesync.upload.dto.ChunkUploadTarget>> presignChunk(
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable Long sessionId,
             @PathVariable int chunkIndex,
             @RequestParam String clientHash,
-            @RequestBody(required = false) byte[] rawData,
-            @RequestParam(value = "data", required = false) org.springframework.web.multipart.MultipartFile multipartData) throws java.io.IOException {
-        byte[] data = (rawData != null && rawData.length > 0)
-                ? rawData
-                : (multipartData != null ? multipartData.getBytes() : new byte[0]);
-        uploadService.uploadChunk(principal.getId(), sessionId, chunkIndex, clientHash, data);
+            @RequestParam long size) {
+        return ResponseEntity.ok(ApiResponse.success(
+                uploadService.presignChunk(principal.getId(), sessionId, chunkIndex, clientHash, size)));
+    }
+
+    /** Step 3: after the client PUT the bytes to S3, verify them there and attach the chunk to the session. */
+    @PostMapping("/{sessionId}/chunks/{chunkIndex}/confirm")
+    public ResponseEntity<ApiResponse<Void>> confirmChunk(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long sessionId,
+            @PathVariable int chunkIndex,
+            @RequestParam String clientHash,
+            @RequestParam long size) {
+        uploadService.confirmChunk(principal.getId(), sessionId, chunkIndex, clientHash, size);
         return ResponseEntity.ok(ApiResponse.success(null));
     }
 

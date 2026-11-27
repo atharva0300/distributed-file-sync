@@ -1,11 +1,8 @@
 package com.filesync.sync;
 
-import static com.filesync.testsupport.UploadTestSupport.uploadSingleChunk;
 
 import com.filesync.auth.dto.RegisterRequest;
 import com.filesync.auth.service.AuthService;
-import com.filesync.client.StorageServiceClient;
-import com.filesync.client.dto.ChunkStorageResponse;
 import com.filesync.common.util.HashUtil;
 import com.filesync.device.dto.CreateDeviceRequest;
 import com.filesync.device.entity.DeviceType;
@@ -45,7 +42,8 @@ class SyncWorkerAtomicityTest {
     @Autowired private SyncWorker syncWorker;
     @Autowired private FileRepository fileRepository;
     @Autowired private SyncOperationRepository operationRepository;
-    @MockBean private StorageServiceClient storageServiceClient;
+    @Autowired private com.filesync.testsupport.InMemoryChunkObjectStore store;
+    @Autowired private com.filesync.testsupport.ChunkUploader chunkUploader;
 
     private Long userId;
     private Long deviceId;
@@ -68,18 +66,9 @@ class SyncWorkerAtomicityTest {
         byte[] data = "initial content".getBytes();
         String hash = HashUtil.sha256Hex(data);
         Map<String, byte[]> stored = new ConcurrentHashMap<>();
-        Mockito.when(storageServiceClient.storeChunk(any(), any())).thenAnswer(inv -> {
-            String h = inv.getArgument(0);
-            byte[] d = inv.getArgument(1);
-            stored.put(h, d);
-            return new ChunkStorageResponse(h, "s3://test/" + h, false, (long) d.length);
-        });
-        Mockito.when(storageServiceClient.readChunk(any())).thenAnswer(inv ->
-                new java.io.ByteArrayInputStream(stored.getOrDefault((String) inv.getArgument(0), new byte[0])));
-        Mockito.doNothing().when(storageServiceClient).deleteChunk(any());
 
         Long sessionId = uploadService.initUpload(userId, fileId, deviceId, 0, (long) data.length, hash).sessionId();
-        uploadSingleChunk(uploadService, userId, fileId, sessionId, 0, hash, data);
+        chunkUploader.uploadSingleChunk(userId, fileId, sessionId, 0, hash, data);
         uploadService.completeUpload(userId, sessionId, null);
 
         // Verify file is at v1
