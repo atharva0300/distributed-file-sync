@@ -43,6 +43,7 @@ class SyncWorkerSchedulingTest {
     @Autowired UserRepository userRepository;
     @Autowired DeviceRepository deviceRepository;
     @Autowired FileRepository fileRepository;
+    @Autowired com.filesync.upload.repository.UploadSessionRepository sessionRepository;
     @Autowired ThreadPoolTaskScheduler taskScheduler;
     @MockBean com.filesync.upload.service.UploadService uploadService;
     @MockBean com.filesync.client.StorageServiceClient storage;
@@ -63,7 +64,8 @@ class SyncWorkerSchedulingTest {
             op.setDevice(device);
             op.setOperationType("UPLOAD");
             op.setStatus("PENDING");
-            long sessionId = 900_000L + i;
+            long sessionId = sessionRepository.save(new com.filesync.upload.entity.UploadSession(
+                    f, device, null, 1, 0L, "0".repeat(64), 1048576L, LocalDateTime.now().plusHours(1), "CDC")).getId();
             ourSessions.add(sessionId);
             op.setUploadSessionId(sessionId);
             op.setAvailableAt(LocalDateTime.now());
