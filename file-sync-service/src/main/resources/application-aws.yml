@@ -31,8 +31,6 @@ spring:
     baseline-on-migrate: true
 
 app:
-  storage:
-    type: s3
   aws:
     region: ${AWS_REGION}
     s3:

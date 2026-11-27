@@ -47,18 +47,29 @@ app:
     secret: ${JWT_SECRET}
     expiration-ms: ${JWT_EXPIRATION_MS:86400000}
 
-  storage-service:
-    url: ${STORAGE_SERVICE_URL:http://localhost:8081}
-
   internal:
-    # Shared HMAC secret with storage-service (see StorageServiceClient / that service's
-    # InternalAuthFilter). This dev fallback is only safe for local/dev; the aws profile
-    # overrides it with a required (no-default) env var — see application-aws.yml.
+    # Shared HMAC secret for the worker's calls to /internal/** (see InternalAuthFilter).
+    # No default: startup fails if it is missing.
     api-key: ${INTERNAL_API_KEY}
 
+  aws:
+    region: ${AWS_REGION:us-east-1}
+    s3:
+      bucket: ${S3_BUCKET_NAME:filesync-chunks}
+
+  # Local development can point at an S3-compatible server (e.g. MinIO) instead of AWS:
+  #   S3_ENDPOINT        address the services use,  S3_PUBLIC_ENDPOINT  address browsers use for presigned URLs
+  storage:
+    s3:
+      endpoint: ${S3_ENDPOINT:}
+      public-endpoint: ${S3_PUBLIC_ENDPOINT:}
+      access-key: ${S3_ACCESS_KEY:}
+      secret-key: ${S3_SECRET_KEY:}
+
   upload:
-    # Requests per minute per user. Chunk transfers, cheap "link existing chunk" calls and
+    # Requests per minute per user. Presign calls, cheap "link existing chunk" calls and
     # control/metadata calls are limited separately (see UploadRateLimitProperties).
+    presign-ttl-minutes: ${PRESIGN_TTL_MINUTES:15}
     rate-limit:
       transfer:
         per-minute: ${UPLOAD_RATE_TRANSFER_PER_MIN:600}
@@ -66,18 +77,6 @@ app:
         per-minute: ${UPLOAD_RATE_LINK_PER_MIN:3000}
       control:
         per-minute: ${UPLOAD_RATE_CONTROL_PER_MIN:300}
-
-  sync:
-    session-expiry-rate: ${SESSION_EXPIRY_RATE_MS:300000}
-    session-cleanup-rate: ${SESSION_CLEANUP_RATE_MS:86400000}
-    finalizing-recovery-rate: ${FINALIZING_RECOVERY_RATE_MS:3600000}
-    background-worker:
-      fixed-delay-ms: ${WORKER_FIXED_DELAY_MS:2000}
-      threads: ${WORKER_THREADS:2}
-      max-retries: ${WORKER_MAX_RETRIES:3}
-      lease-duration-minutes: ${WORKER_LEASE_DURATION_MINUTES:10}
-    gc:
-      batch-size: ${GC_BATCH_SIZE:500}
 
   # ── Content-Defined Chunking (CDC) ───────────────────────────────────────────
   # mode: CDC uses Rabin fingerprint rolling hash for content-defined boundaries.

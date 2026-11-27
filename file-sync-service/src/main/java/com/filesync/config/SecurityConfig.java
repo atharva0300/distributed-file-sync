@@ -1,5 +1,6 @@
 package com.filesync.config;
 
+import com.filesync.security.InternalAuthFilter;
 import com.filesync.security.JwtAuthFilter;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +30,9 @@ public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
 
+    @org.springframework.beans.factory.annotation.Value("${app.internal.api-key}")
+    private String internalApiKey;
+
     @org.springframework.beans.factory.annotation.Value("${app.cors.allowed-origins:http://localhost:3000}")
     private String[] allowedOrigins;
 
@@ -46,10 +50,12 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers("/api/auth/**").permitAll();
                     auth.requestMatchers("/actuator/health/**", "/actuator/health").permitAll();
+                    auth.requestMatchers("/internal/**").hasAuthority(InternalAuthFilter.ROLE);
                     auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .anyRequest().authenticated();
                 })
+                .addFilterBefore(new InternalAuthFilter(internalApiKey), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .build();
     }

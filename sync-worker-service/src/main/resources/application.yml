@@ -1,0 +1,86 @@
+server:
+  port: ${SERVER_PORT:8081}
+
+spring:
+  application:
+    name: sync-worker-service
+
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/filesync}
+    username: ${DATABASE_USERNAME:filesync}
+    password: ${DATABASE_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  # The API service owns schema migrations; the worker only validates against the migrated schema.
+  flyway:
+    enabled: ${WORKER_RUN_MIGRATIONS:false}
+    locations: classpath:db/migration
+
+app:
+  internal:
+    # Shared HMAC secret used to authenticate the worker's calls to the API's /internal endpoints.
+    api-key: ${INTERNAL_API_KEY}
+
+  worker:
+    # Base URL of the API service, used to push SSE hints after a file changes.
+    api-url: ${API_SERVICE_URL:http://localhost:8080}
+
+  aws:
+    region: ${AWS_REGION:us-east-1}
+    s3:
+      bucket: ${S3_BUCKET_NAME:filesync-chunks}
+
+  storage:
+    s3:
+      endpoint: ${S3_ENDPOINT:}
+      access-key: ${S3_ACCESS_KEY:}
+      secret-key: ${S3_SECRET_KEY:}
+
+  upload:
+    full-hash-verify-max-bytes: ${FULL_HASH_VERIFY_MAX_BYTES:67108864}
+
+  sync:
+    session-expiry-rate: ${SESSION_EXPIRY_RATE_MS:300000}
+    session-cleanup-rate: ${SESSION_CLEANUP_RATE_MS:86400000}
+    finalizing-recovery-rate: ${FINALIZING_RECOVERY_RATE_MS:3600000}
+    background-worker:
+      fixed-delay-ms: ${WORKER_FIXED_DELAY_MS:2000}
+      threads: ${WORKER_THREADS:2}
+      max-retries: ${WORKER_MAX_RETRIES:3}
+      lease-duration-minutes: ${WORKER_LEASE_DURATION_MINUTES:10}
+    gc:
+      batch-size: ${GC_BATCH_SIZE:500}
+
+  chunking:
+    min-size: ${CHUNKING_MIN_SIZE:2097152}
+    target-size: ${CHUNKING_TARGET_SIZE:4194304}
+    max-size: ${CHUNKING_MAX_SIZE:8388608}
+
+logging:
+  level:
+    com.filesync: ${LOG_LEVEL:INFO}
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never

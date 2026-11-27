@@ -16,11 +16,12 @@
     <version>1.0.0</version>
     <packaging>pom</packaging>
     <name>distributed-file-sync-parent</name>
-    <description>Distributed File Synchronization Platform — Minimal Two-Service Architecture</description>
+    <description>Distributed File Synchronization Platform — API service, background worker service and direct client-to-S3 transfer</description>
 
     <modules>
-        <module>storage-service</module>
+        <module>file-sync-core</module>
         <module>file-sync-service</module>
+        <module>sync-worker-service</module>
     </modules>
 
     <properties>

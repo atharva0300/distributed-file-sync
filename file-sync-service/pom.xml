@@ -14,9 +14,22 @@
     <artifactId>file-sync-service</artifactId>
     <version>1.0.0</version>
     <name>file-sync-service</name>
-    <description>File, Metadata, Versioning, Auth, and Sync Service</description>
+    <description>API service: authentication, file metadata, upload/download coordination, rate limiting and SSE notifications</description>
 
     <dependencies>
+        <dependency>
+            <groupId>com.filesync</groupId>
+            <artifactId>file-sync-core</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.filesync</groupId>
+            <artifactId>file-sync-core</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+
         <!-- Spring Boot Web -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -81,11 +94,6 @@
             <scope>runtime</scope>
         </dependency>
 
-        <!-- AWS S3 SDK (presigned URLs, HEAD verification, GC) -->
-        <dependency>
-            <groupId>software.amazon.awssdk</groupId>
-            <artifactId>s3</artifactId>
-        </dependency>
 
         <!-- Lombok -->
         <dependency>
